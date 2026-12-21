@@ -31,8 +31,9 @@ Order changed by the user 2026-12-10: info on the model first, then hide the mod
 Single-player first, tabletop scale: a monster hides among the miniature's buildings, the player moves the phone to find it and taps to kill it. Multiplayer comes later (needs shared anchors and a server). Code is in `unity/Assets/Scripts/Game/` (assembly `ArMap.Game`; `ArMap.App` does not depend on it). The monster sits behind `IMonster` so a networked one can replace it.
 
 - M1 static occluded monster: **seen working on the phone by the user 2026-12-21.**
-- M2 tap-to-kill (3 hits, CPU ray test against the scene triangles, respawn, kill counter): code and 104 EditMode tests done, **not yet tested on the phone.**
-- M3 Reveal ability. M4 monster hides behind chosen buildings and walks roads (needs per-building and road data added to `Contracts.cs`). M5 polish.
+- M2 tap-to-kill (3 hits, CPU ray test against the scene triangles, respawn, kill counter): **killing the monster seen working on the phone by the user 2026-12-21** (blocked taps, respawn spot and far-zoom tapping were not reported).
+- M3 Reveal ability (HUD button, pink x-ray silhouette for 3 s via `ArMap/XRay`, ground ring, 10 s cooldown counted from the press; taps through buildings stay blocked): code and 128 EditMode tests done, **not yet tested on the phone.** `ArMap/Flat` now writes a stencil value (0 map, 1 monster) that the silhouette reads.
+- M4 monster hides behind chosen buildings and walks roads (needs per-building and road data added to `Contracts.cs`). M5 polish.
 
 Remote: `origin` = `git@dvaitai:DvaitAI-tech/MapMyIndaiaHackthon.git` (SSH alias `dvaitai`; the user has several GitHub accounts).
 

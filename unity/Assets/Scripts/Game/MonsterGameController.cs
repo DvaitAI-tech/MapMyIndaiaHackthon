@@ -37,6 +37,8 @@ namespace ArMap.Game
         [Header("Monster look (opaque, depth-writing — occlusion depends on it)")]
         [SerializeField] Material bodyMaterial;
         [SerializeField] Material eyeMaterial;
+        [Tooltip("ArMap/XRay material for the see-through silhouette of the Reveal ability.")]
+        [SerializeField] Material revealMaterial;
 
         [Header("Placement in the local frame (metres, x east, z north; origin = miniature centre)")]
         [Tooltip("Ground point where the first monster stands. Default sits a few metres out so a building "
@@ -84,8 +86,10 @@ namespace ArMap.Game
 
         /// <summary>Wires the controller from code (scene builder, tests).</summary>
         public void Configure(MapPlacementController placementController, Material body, Material eye,
-            MonoBehaviour selectInput = null, Camera camera = null, StatusView statusView = null)
+            MonoBehaviour selectInput = null, Camera camera = null, StatusView statusView = null,
+            Material reveal = null)
         {
+            revealMaterial = reveal;
             placement = placementController;
             bodyMaterial = body;
             eyeMaterial = eye;
@@ -191,7 +195,7 @@ namespace ArMap.Game
             go.transform.SetParent(mapRoot, false);
             _monster = go.AddComponent<MonsterController>();
             _monster.Initialize(new Vector3(point.x, 0f, point.y), heightMetres, bodyMaterial, eyeMaterial,
-                idleBob, Mathf.Max(1, hitsToKill));
+                idleBob, Mathf.Max(1, hitsToKill), revealMaterial);
             _monster.Died += OnMonsterDied;
             _lastPoint = point;
             _spawnFrame = Time.frameCount;

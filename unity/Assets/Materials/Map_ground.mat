@@ -28,6 +28,7 @@ Material:
     - _Cull: 2
     - _DepthBias: 1
     - _Shade: 0
+    - _StencilRef: 0
     - _ZWrite: 1
     m_Colors:
     - _Color: {r: 0.93, g: 0.91, b: 0.85, a: 1}

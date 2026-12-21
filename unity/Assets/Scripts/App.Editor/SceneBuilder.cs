@@ -59,7 +59,7 @@ namespace ArMap.App.Editor
             UnityEventTools.AddPersistentListener(ui.ZoomIn.onClick, controller.ZoomIn);
             ui.Controls.Configure(controller, ui.Info, ui.AreaSmaller, ui.AreaLarger, ui.ZoomOut, ui.ZoomIn);
 
-            CreateGame(controller, input, camera, ui.Status);
+            CreateGame(controller, input, camera, ui.Status, ui.Reveal);
 
             EditorSceneManager.MarkSceneDirty(scene);
             if (!EditorSceneManager.SaveScene(scene, ScenePath))
@@ -150,12 +150,16 @@ namespace ArMap.App.Editor
         // The game layer (assembly ArMap.Game). Lives in the scene so it persists across rebuilds,
         // and is wired to the placement controller through its public events only. It shares the
         // App's select input (taps), the AR camera (tap -> ray) and the status line (win message).
-        static void CreateGame(MapPlacementController controller, MonoBehaviour selectInput, Camera camera, StatusView status)
+        // The Reveal button is part of the HUD but belongs to the game: RevealAbility shows it only
+        // while a map is placed, so it is saved inactive.
+        static void CreateGame(MapPlacementController controller, MonoBehaviour selectInput, Camera camera,
+            StatusView status, Button revealButton)
         {
             Material body = LoadOrCreateMaterial("Monster_body", LocalSceneRenderer.ShaderName);
             body.SetColor("_Color", new Color(0.30f, 0.82f, 0.28f));   // bright "Godzilla-toy" green
             body.SetFloat("_ZWrite", 1f);                               // opaque + depth -> occluded by buildings
             body.SetFloat("_Shade", 0.45f);
+            body.SetFloat("_StencilRef", 1f);                           // "monster visible here", read by ArMap/XRay
             body.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Geometry;
             EditorUtility.SetDirty(body);
 
@@ -163,12 +167,33 @@ namespace ArMap.App.Editor
             eye.SetColor("_Color", new Color(0.97f, 0.97f, 0.95f));
             eye.SetFloat("_ZWrite", 1f);
             eye.SetFloat("_Shade", 0.2f);
+            eye.SetFloat("_StencilRef", 1f);
             eye.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Geometry;
             EditorUtility.SetDirty(eye);
 
             var go = new GameObject("Game");
             var game = go.AddComponent<MonsterGameController>();
-            game.Configure(controller, body, eye, selectInput, camera, status);
+
+            // M3 Reveal. These two material assets are also what keeps the ArMap/XRay and
+            // ArMap/ScanPulse shaders in the player build (the scene references them).
+            Material xray = LoadOrCreateMaterial("Monster_xray", MonsterController.RevealShaderName);
+            xray.SetColor("_Color", new Color(1f, 0.18f, 0.5f, 0.85f)); // hot pink: unlike the map and the green body
+            xray.SetFloat("_PulseSpeed", 9f);
+            xray.SetFloat("_PulseDepth", 0.4f);
+            xray.renderQueue = -1;                                      // from the shader: after all opaque map geometry
+            EditorUtility.SetDirty(xray);
+
+            Material scan = LoadOrCreateMaterial("Monster_scan", ScanPulseEffect.ShaderName);
+            scan.SetColor("_Color", new Color(1f, 0.35f, 0.65f, 0.9f));
+            scan.renderQueue = -1;
+            EditorUtility.SetDirty(scan);
+
+            game.Configure(controller, body, eye, selectInput, camera, status, xray);
+
+            var reveal = go.AddComponent<RevealAbility>();
+            reveal.Configure(controller, game, revealButton, revealButton.GetComponentInChildren<Text>(true), scan);
+            UnityEventTools.AddPersistentListener(revealButton.onClick, reveal.Activate);
+            revealButton.gameObject.SetActive(false);
         }
 
         static LocalSceneRenderer CreateMapRoot()
@@ -223,7 +248,7 @@ namespace ArMap.App.Editor
             public StatusView Status;
             public MapControlsView Controls;
             public Text Info;
-            public Button Reset, AreaSmaller, AreaLarger, ZoomOut, ZoomIn;
+            public Button Reset, AreaSmaller, AreaLarger, ZoomOut, ZoomIn, Reveal;
         }
 
         // Canvas units: the scaler maps the screen width to 1080 units, so on a ~411 dp wide phone
@@ -234,6 +259,7 @@ namespace ArMap.App.Editor
         const float Gap = 14f;
         static readonly Color PanelColor = new Color(0f, 0f, 0f, 0.62f);   // dark, readable over a bright camera feed
         static readonly Color ButtonColor = new Color(0.08f, 0.09f, 0.11f, 0.82f);
+        static readonly Color RevealButtonColor = new Color(0.55f, 0.10f, 0.30f, 0.88f); // the silhouette's pink, darkened
 
         // Phase 2 note: this canvas is Screen Space Overlay, which has no meaning on glasses. There
         // it must become a world-space (or head-locked) canvas driven by ray / hand input.
@@ -286,7 +312,9 @@ namespace ArMap.App.Editor
             ui.Status = canvasGo.AddComponent<StatusView>();
             ui.Status.Configure(statusText, statusPanel);
 
-            // Bottom, thumb reach: [Area −][Area +] ........ [Zoom −][Zoom +], Reset centred below.
+            // Bottom, thumb reach: [Area −][Area +] ........ [Zoom −][Zoom +], Reset centred below,
+            // and the game's Reveal in the bottom-right corner (right thumb), clear of Reset:
+            // on the 1080-wide canvas Reset spans 380..700 and Reveal 730..1050.
             float resetY = Margin;
             float rowY = resetY + ButtonHeight + Gap;
             ui.Reset = CreateButton(root, "Reset Button", "Reset", font, 0.5f, 0f, resetY, 320f);
@@ -294,6 +322,8 @@ namespace ArMap.App.Editor
             ui.AreaLarger = CreateButton(root, "Area Larger Button", "Area +", font, 0f, Margin + ButtonWidth + Gap, rowY, ButtonWidth);
             ui.ZoomIn = CreateButton(root, "Zoom In Button", "Zoom +", font, 1f, -Margin, rowY, ButtonWidth);
             ui.ZoomOut = CreateButton(root, "Zoom Out Button", "Zoom −", font, 1f, -(Margin + ButtonWidth + Gap), rowY, ButtonWidth);
+            ui.Reveal = CreateButton(root, "Reveal Button", "Reveal", font, 1f, -Margin, resetY, 320f);
+            ui.Reveal.GetComponent<Image>().color = RevealButtonColor;
 
             ui.Controls = canvasGo.AddComponent<MapControlsView>();
             return ui;

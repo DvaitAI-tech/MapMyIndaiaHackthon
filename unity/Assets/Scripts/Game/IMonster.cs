@@ -39,6 +39,15 @@ namespace ArMap.Game
         /// this was the killing hit.</summary>
         void ApplyDamage(float amount);
 
+        /// <summary>True while the monster shows its see-through silhouette (M3 Reveal).</summary>
+        bool IsRevealed { get; }
+
+        /// <summary>Shows or hides the monster's silhouette through whatever stands in front of it.
+        /// Purely a local visual: it changes nothing about where the monster is or whether a select
+        /// can reach it. Turning it on for a dead monster is ignored; the silhouette of a monster
+        /// that dies goes away with the monster.</summary>
+        void SetRevealed(bool revealed);
+
         /// <summary>Raised after every hit that took health away, the killing one included.</summary>
         event Action<IMonster> Damaged;
 

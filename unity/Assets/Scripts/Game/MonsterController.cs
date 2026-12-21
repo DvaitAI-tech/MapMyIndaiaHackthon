@@ -16,6 +16,12 @@
 //   death -> a short pop, then it shrinks to nothing and destroys its own GameObject.
 // The flash uses one MaterialPropertyBlock on the part renderers, so the shared material assets are
 // never modified. All animation is on the "Visual" child: LocalPosition and the target bound stay put.
+//
+// M3: SetRevealed shows a see-through silhouette. Each part gets one child renderer that shares the
+// part's mesh and draws it with the ArMap/XRay material (ZTest Greater, no depth write), so it only
+// appears where something hides the monster. The children are built on the first reveal, follow
+// every animation because they hang under the parts, and die with the monster's GameObject. The
+// body materials write stencil 1 so the silhouette never tints the visible creature.
 using System;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -41,6 +47,7 @@ namespace ArMap.Game
         const float DeathSeconds = 0.45f;
         static readonly Color FlashColor = Color.white;
         static readonly int ColorId = Shader.PropertyToID("_Color");
+        public const string RevealShaderName = "ArMap/XRay";
 
         float _height = 15f;
         float _bobAmplitude;
@@ -57,6 +64,11 @@ namespace ArMap.Game
         MaterialPropertyBlock _block;
         float _hitStarted = -1f;     // Time.time of the last hit, negative when no hit effect runs
         float _deathStarted = -1f;   // Time.time of death, negative while alive
+        Material _revealMaterial;
+        Material _ownedReveal;
+        // One silhouette renderer per part, built on the first reveal; null until then.
+        MeshRenderer[] _revealRenderers;
+        bool _revealed;
 
         public Vector3 LocalPosition => transform.localPosition;
         public float HeightMetres => _height * BoundHeight;
@@ -65,6 +77,7 @@ namespace ArMap.Game
         public float MaxHealth => _health.Max;
         public bool IsAlive => _health.IsAlive;
         public Transform Transform => transform;
+        public bool IsRevealed => _revealed;
 
         public event Action<IMonster> Damaged;
         public event Action<IMonster> Died;
@@ -86,13 +99,25 @@ namespace ArMap.Game
             }
         }
 
+        public void SetRevealed(bool revealed)
+        {
+            if (revealed && !_health.IsAlive) return;
+            if (revealed == _revealed) return;
+            if (revealed && _revealRenderers == null && !BuildRevealRenderers()) return;
+            _revealed = revealed;
+            if (_revealRenderers == null) return;
+            for (int i = 0; i < _revealRenderers.Length; i++) _revealRenderers[i].enabled = revealed;
+        }
+
         /// <summary>Builds the creature under this transform and places it at the given local ground
         /// point. The caller parents this transform to the map root first. `bodyMaterial` and
         /// `eyeMaterial` must be opaque and depth-writing (occlusion depends on it); null falls back
-        /// to a runtime ArMap/Flat material.</summary>
+        /// to a runtime ArMap/Flat material. `revealMaterial` (ArMap/XRay) draws the see-through
+        /// silhouette; null falls back to a runtime one on the first reveal.</summary>
         public void Initialize(Vector3 localGroundPosition, float heightMetres, Material bodyMaterial,
-            Material eyeMaterial, bool idleBob, float maxHealth = 3f)
+            Material eyeMaterial, bool idleBob, float maxHealth = 3f, Material revealMaterial = null)
         {
+            _revealMaterial = revealMaterial;
             _height = Mathf.Max(0.01f, heightMetres);
             _health = new MonsterHealth(maxHealth);
             _renderers = new MeshRenderer[10];
@@ -187,6 +212,32 @@ namespace ArMap.Game
             }
         }
 
+        // One extra renderer per part, sharing the part's mesh. False when there is no shader to
+        // draw them with (then the reveal simply shows nothing).
+        bool BuildRevealRenderers()
+        {
+            if (_revealMaterial == null) _revealMaterial = _ownedReveal = CreateRevealFallback();
+            if (_revealMaterial == null || _partCount == 0) return false;
+            var built = new MeshRenderer[_partCount];
+            for (int i = 0; i < _partCount; i++)
+            {
+                var go = new GameObject("XRay");
+                go.transform.SetParent(_renderers[i].transform, false);
+                go.AddComponent<MeshFilter>().sharedMesh = _renderers[i].GetComponent<MeshFilter>().sharedMesh;
+                var renderer = go.AddComponent<MeshRenderer>();
+                renderer.sharedMaterial = _revealMaterial;
+                renderer.shadowCastingMode = ShadowCastingMode.Off;
+                renderer.receiveShadows = false;
+                renderer.lightProbeUsage = LightProbeUsage.Off;
+                renderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
+                renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
+                renderer.enabled = false;
+                built[i] = renderer;
+            }
+            _revealRenderers = built;
+            return true;
+        }
+
         // amount 1 = full flash colour, 0 = the part's own colour.
         void SetFlash(float amount)
         {
@@ -209,7 +260,11 @@ namespace ArMap.Game
             go.name = partName;
             // No physics on a decorative creature: strip the collider CreatePrimitive adds.
             var collider = go.GetComponent<Collider>();
-            if (collider != null) Destroy(collider);
+            if (collider != null)
+            {
+                if (Application.isPlaying) Destroy(collider);
+                else DestroyImmediate(collider);
+            }
             Transform t = go.transform;
             t.SetParent(_visual, false);
             t.localPosition = localPos;
@@ -246,14 +301,34 @@ namespace ArMap.Game
             material.SetColor("_Color", color);
             material.SetFloat("_ZWrite", 1f);           // opaque, writes depth -> occluded by buildings
             material.SetFloat("_Shade", 0.45f);
+            material.SetFloat("_StencilRef", 1f);       // "the monster is visible here", for ArMap/XRay
             material.renderQueue = (int)RenderQueue.Geometry;
             return material;
         }
 
+        static Material CreateRevealFallback()
+        {
+            Shader shader = Shader.Find(RevealShaderName);
+            if (shader == null)
+            {
+                Debug.LogError("MonsterController: shader '" + RevealShaderName + "' not found.");
+                return null;
+            }
+            return new Material(shader) { name = "Monster x-ray (runtime)" };
+        }
+
         void OnDestroy()
         {
-            if (_ownedBody != null) Destroy(_ownedBody);
-            if (_ownedEye != null) Destroy(_ownedEye);
+            DestroyNow(_ownedBody);
+            DestroyNow(_ownedEye);
+            DestroyNow(_ownedReveal);
+        }
+
+        static void DestroyNow(UnityEngine.Object target)
+        {
+            if (target == null) return;
+            if (Application.isPlaying) Destroy(target);
+            else DestroyImmediate(target);
         }
     }
 }

@@ -9,6 +9,9 @@ Shader "ArMap/Flat"
         _DepthBias ("Depth bias (negative = drawn on top of coplanar layers)", Float) = 0
         [Enum(Off, 0, On, 1)] _ZWrite ("Depth write", Float) = 1
         [Enum(UnityEngine.Rendering.CullMode)] _Cull ("Cull", Float) = 2
+        // Written to the stencil wherever this surface ends up visible. 0 for the map; the game's
+        // monster uses 1 so ArMap/XRay can tell "monster visible here" from "something covers it".
+        _StencilRef ("Stencil value written", Float) = 0
     }
     SubShader
     {
@@ -18,6 +21,12 @@ Shader "ArMap/Flat"
             Cull [_Cull]
             ZWrite [_ZWrite]
             Offset [_DepthBias], [_DepthBias]
+            Stencil
+            {
+                Ref [_StencilRef]
+                Comp Always
+                Pass Replace
+            }
 
             CGPROGRAM
             #pragma vertex vert

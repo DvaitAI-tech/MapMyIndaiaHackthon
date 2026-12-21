@@ -3,7 +3,8 @@
     "rootNamespace": "ArMap.Game",
     "references": [
         "ArMap.App",
-        "ArMap.Mappls"
+        "ArMap.Mappls",
+        "UnityEngine.UI"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],
