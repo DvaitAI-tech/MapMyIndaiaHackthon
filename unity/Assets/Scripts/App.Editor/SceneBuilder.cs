@@ -3,6 +3,7 @@
 // Re-running overwrites the scene; do not hand-edit it, change this file instead.
 using System.IO;
 using ArMap.App.ArFoundation;
+using ArMap.Game;
 using Unity.XR.CoreUtils;
 using UnityEditor;
 using UnityEditor.Events;
@@ -57,6 +58,8 @@ namespace ArMap.App.Editor
             UnityEventTools.AddPersistentListener(ui.ZoomOut.onClick, controller.ZoomOut);
             UnityEventTools.AddPersistentListener(ui.ZoomIn.onClick, controller.ZoomIn);
             ui.Controls.Configure(controller, ui.Info, ui.AreaSmaller, ui.AreaLarger, ui.ZoomOut, ui.ZoomIn);
+
+            CreateGame(controller);
 
             EditorSceneManager.MarkSceneDirty(scene);
             if (!EditorSceneManager.SaveScene(scene, ScenePath))
@@ -142,6 +145,29 @@ namespace ArMap.App.Editor
             GameObject prefab = PrefabUtility.SaveAsPrefabAsset(go, PlanePrefabPath);
             Object.DestroyImmediate(go);
             return prefab;
+        }
+
+        // The game layer (assembly ArMap.Game). Lives in the scene so it persists across rebuilds,
+        // and is wired to the placement controller through its public events only.
+        static void CreateGame(MapPlacementController controller)
+        {
+            Material body = LoadOrCreateMaterial("Monster_body", LocalSceneRenderer.ShaderName);
+            body.SetColor("_Color", new Color(0.30f, 0.82f, 0.28f));   // bright "Godzilla-toy" green
+            body.SetFloat("_ZWrite", 1f);                               // opaque + depth -> occluded by buildings
+            body.SetFloat("_Shade", 0.45f);
+            body.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Geometry;
+            EditorUtility.SetDirty(body);
+
+            Material eye = LoadOrCreateMaterial("Monster_eye", LocalSceneRenderer.ShaderName);
+            eye.SetColor("_Color", new Color(0.97f, 0.97f, 0.95f));
+            eye.SetFloat("_ZWrite", 1f);
+            eye.SetFloat("_Shade", 0.2f);
+            eye.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Geometry;
+            EditorUtility.SetDirty(eye);
+
+            var go = new GameObject("Game");
+            var game = go.AddComponent<MonsterGameController>();
+            game.Configure(controller, body, eye);
         }
 
         static LocalSceneRenderer CreateMapRoot()

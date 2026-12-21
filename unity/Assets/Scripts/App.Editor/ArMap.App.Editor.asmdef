@@ -4,6 +4,7 @@
     "references": [
         "ArMap.App",
         "ArMap.App.ArFoundation",
+        "ArMap.Game",
         "ArMap.Mappls",
         "Unity.XR.ARFoundation",
         "Unity.XR.ARSubsystems",

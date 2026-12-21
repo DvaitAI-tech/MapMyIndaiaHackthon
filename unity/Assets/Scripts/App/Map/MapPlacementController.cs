@@ -82,6 +82,20 @@ namespace ArMap.App
         /// <summary>Raised when the selected radius or the model width changes.</summary>
         public event Action ViewChanged;
 
+        /// <summary>Raised whenever a map is shown on the floor: on first placement and after every
+        /// area change (the meshes are rebuilt then). Carries the map-root transform (the same frame
+        /// the place labels use) and the scene now built. Consumers (e.g. the game layer) should
+        /// treat each call as "re-place against this map root"; it may fire several times for one
+        /// anchor as the area changes. The App assembly never depends on any consumer.</summary>
+        public event Action<Transform, LocalScene> MapShown;
+
+        /// <summary>Raised when the map is taken off the floor (reset or a failed first load).</summary>
+        public event Action MapRemoved;
+
+        /// <summary>The map-root transform: the local frame (x east, y up, z north; origin = centre)
+        /// that children scale and rotate with. Null until the renderer is wired.</summary>
+        public Transform MapRoot => sceneRenderer != null ? sceneRenderer.transform : null;
+
         public bool IsPlaced => _state == State.Placed;
         /// <summary>Selected real-world radius, metres (what the next or current load uses).</summary>
         public float RadiusMetres => radiusMetres;
@@ -402,6 +416,9 @@ namespace ArMap.App
             _shownRadius = radius;
             ApplyScale();
             sceneRenderer.gameObject.SetActive(true);
+            // The map root is fully set up (parented, scaled, active): let the game layer place its
+            // own children against it. Fired on first placement and on every area-change rebuild.
+            MapShown?.Invoke(sceneRenderer.transform, scene);
         }
 
         // Zoom changes come through here: a transform write, no mesh work.
@@ -414,6 +431,7 @@ namespace ArMap.App
         void RemoveMap()
         {
             _shownRadius = 0f;
+            MapRemoved?.Invoke();
             if (placeLabels != null) placeLabels.Clear();
             if (sceneRenderer != null)
             {
