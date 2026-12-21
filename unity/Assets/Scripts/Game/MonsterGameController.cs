@@ -1,33 +1,60 @@
 // The entry point of the game layer (assembly ArMap.Game). It listens to the App's placement
-// controller through its public events only (App never depends on Game) and keeps exactly one
-// monster on the miniature while a map is on the floor:
-//   MapShown   -> first placement, or the area changed. A live monster that is still inside the new
-//                 area stays where it is with its health (the map root is the same transform and the
-//                 renderer only rebuilds its own mesh children); otherwise a fresh one is spawned.
-//   MapRemoved -> despawn and cancel any pending respawn.
-// The monster is parented to the map root and positioned in local metres, so the Zoom controls and
-// the AR anchor move and scale it automatically.
+// controller through its public events only (App never depends on Game) and runs ROUNDS of the
+// monster hunt on the miniature while a map is on the floor.
 //
-// M2, the loop find -> hit -> kill:
-//   select (tap now, ray on glasses later) -> ray into the map-root local frame -> MonsterHitTest
-//   against the monster's bound and the scene's solid triangles -> IMonster.ApplyDamage(1).
-//   Died -> kill counter, message on the status line, and after a delay a new monster at another
-//   ground point.
-// Taps arrive through ISelectInput, which already drops taps that start on UI. The placement
-// controller listens to the same event but only acts on it before a map is placed, so a game tap
-// can never re-place the map.
+// M5, a round (the rules are MonsterRound, a plain class; this component only carries them out):
+//   MapShown, no round  -> a round starts: `monstersPerRound` monsters at once, each with its own
+//                          MonsterBrain, behind different buildings and `minSpawnSeparationMetres`
+//                          apart where the scene allows (RoundSpawner). They differ in colour and
+//                          size (`looks`). There is no respawn inside a round.
+//   MapShown, round on  -> the area changed. Count and timer carry on. A live monster still inside
+//                          the new area stays with its health (the brain re-hides it per the M4
+//                          rules); one left outside is put on a new spot inside, health kept.
+//   last monster killed -> the round is won: win panel with the time and the session's best, and
+//                          "Play again" (PlayAgain) starts a new round on the same map.
+//   MapRemoved (Reset)  -> everything goes: monsters, bursts, HUD, win panel. No round.
+// The monsters are children of the map root, positioned in local metres, so the Zoom controls and
+// the AR anchor move and scale them automatically.
 //
-// M4, hide and run: MonsterBrain decides where the monster stands (behind a building, on the side
-// away from the camera), when it runs (a hit, a Reveal) and how (along the roads, or a burrow when
-// there are none). This class gives the brain the frame time, the camera position in the map-root
-// local frame and the events, and copies the brain's pose to the IMonster every frame. Scenes
-// without Buildings and Roads still work: free ground points and burrows.
+// The fight (M2): select (tap now, ray on glasses later) -> ray into the map-root local frame ->
+// MonsterHitTest.Select: of the live monsters the ray reaches without a building in front, the
+// nearest -> IMonster.ApplyDamage(1). Taps arrive through ISelectInput, which already drops taps
+// that start on UI (the buttons, the win panel's blocker). The placement controller listens to the
+// same event but only acts on it before a map is placed, so a game tap can never re-place the map.
+//
+// Hide and run (M4): each monster's MonsterBrain decides where it stands, when it runs (a hit, a
+// Reveal) and how (along the roads, or a burrow). This class gives the brains the frame time, the
+// camera position in the map-root local frame and the events, and copies each brain's pose to its
+// IMonster every frame. Scenes without Buildings and Roads still work: free ground and burrows.
+//
+// Network seam: MonsterRound is the shared state of a multiplayer round (a server would own it and
+// call the same Begin / RegisterKill), IMonster is the shared monster (ApplyDamage becomes a
+// request, MoveTo / SetEmerged are fed from the server instead of a local MonsterBrain), and the
+// list behind `Monsters` is what a networked spawner fills. HUD, feedback and Reveal only read
+// `Monsters`, `Round` and the events below.
+using System;
+using System.Collections.Generic;
 using ArMap.App;
 using ArMap.Mappls;
 using UnityEngine;
 
 namespace ArMap.Game
 {
+    /// <summary>How one monster of a round looks next to the others.</summary>
+    [Serializable]
+    public struct MonsterLook
+    {
+        public Color colour;
+        [Tooltip("Height relative to the controller's Height Metres.")]
+        [Range(0.6f, 1.5f)] public float size;
+
+        public MonsterLook(Color colour, float size)
+        {
+            this.colour = colour;
+            this.size = size;
+        }
+    }
+
     public sealed class MonsterGameController : MonoBehaviour
     {
         [Header("Wiring")]
@@ -37,71 +64,107 @@ namespace ArMap.Game
         [SerializeField] MonoBehaviour selectInputProvider;
         [Tooltip("Camera that turns a screen tap into a ray. Not used when the input supplies a ray itself.")]
         [SerializeField] Camera viewCamera;
-        [Tooltip("Optional. The shared status line, for the win message.")]
+        [Tooltip("Optional. The shared status line, for the 'got one' message.")]
         [SerializeField] StatusView status;
+        [Tooltip("Optional. HUD line and win panel.")]
+        [SerializeField] RoundHudView hud;
+        [Tooltip("Optional. Bursts, haptics and sound.")]
+        [SerializeField] GameFeedback feedback;
 
         [Header("Monster look (opaque, depth-writing — occlusion depends on it)")]
+        [Tooltip("ArMap/Flat with stencil 1. Each look below gets a runtime copy of it in its colour.")]
         [SerializeField] Material bodyMaterial;
         [SerializeField] Material eyeMaterial;
         [Tooltip("ArMap/XRay material for the see-through silhouette of the Reveal ability.")]
         [SerializeField] Material revealMaterial;
+        [Tooltip("The monsters of a round take these in order (and start over when there are more monsters).")]
+        [SerializeField] MonsterLook[] looks =
+        {
+            new MonsterLook(new Color(0.30f, 0.82f, 0.28f), 1f),      // the M1 "Godzilla-toy" green
+            new MonsterLook(new Color(1.00f, 0.55f, 0.12f), 0.85f),   // orange, smaller
+            new MonsterLook(new Color(0.62f, 0.36f, 0.95f), 1.15f),   // purple, bigger
+            new MonsterLook(new Color(0.16f, 0.72f, 0.92f), 0.93f),   // blue
+            new MonsterLook(new Color(0.96f, 0.84f, 0.18f), 1.07f),   // yellow
+        };
 
         [Header("Placement in the local frame (metres, x east, z north; origin = miniature centre)")]
-        [Tooltip("Ground point where the first monster stands. Default sits a few metres out so a building "
-            + "can come between it and the camera and prove occlusion.")]
+        [Tooltip("Ground point of the first monster when the scene lists no buildings to hide behind.")]
         [SerializeField] Vector2 groundOffsetXZ = new Vector2(10f, 10f);
-        [Tooltip("Real-world height of the monster in local metres. Default ~15 m so a taller building "
+        [Tooltip("Real-world height of a size-1 monster in local metres. Default ~15 m so a taller building "
             + "can hide it. It scales with the map root onto the table.")]
         [SerializeField] float heightMetres = 15f;
         [SerializeField] bool idleBob = true;
 
+        [Header("Round (M5)")]
+        [Tooltip("Monsters out at the same time. No respawn inside a round.")]
+        [SerializeField, Range(1, 8)] int monstersPerRound = 3;
+        [Tooltip("The monsters of a round start at least this far apart (local metres), when the area allows.")]
+        [SerializeField, Min(0f)] float minSpawnSeparationMetres = 25f;
+        [Tooltip("Seconds the 'got one' message stays on the status line.")]
+        [SerializeField, Min(0f)] float killMessageSeconds = 2.5f;
+
         [Header("Fight")]
-        [Tooltip("Taps on the visible monster needed to kill it.")]
+        [Tooltip("Taps on a visible monster needed to kill it.")]
         [SerializeField, Min(1)] int hitsToKill = 3;
         [Tooltip("A tap may miss the monster by this angle and still count. A fingertip covers a few "
             + "degrees; the far-away monster often covers less.")]
         [SerializeField, Range(0f, 5f)] float aimAssistDegrees = 1.5f;
 
-        [Header("Respawn")]
-        [Tooltip("Seconds between a kill and the next monster.")]
-        [SerializeField, Min(0f)] float respawnDelaySeconds = 3f;
-        [Tooltip("The next monster stands at least this far (local metres) from where the last one died.")]
-        [SerializeField, Min(0f)] float minRespawnDistanceMetres = 25f;
-
         [Header("Hide and run (M4)")]
         [SerializeField] MonsterBrainSettings brain = new MonsterBrainSettings();
 
+        // One live monster of the round. _slots and _live run in parallel (same index).
+        sealed class Slot
+        {
+            public MonsterController Monster;
+            public MonsterBrain Brain;
+            public bool WasRevealed;
+            public Color Colour;
+            public float Height;
+            // Scratch for an area change: still inside the new area.
+            public bool Stays;
+        }
+
         ISelectInput _selectInput;
-        MonsterBrain _brain;
-        bool _wasRevealed;
-        MonsterController _monster;
+        readonly MonsterRound _round = new MonsterRound();
+        readonly List<Slot> _slots = new List<Slot>(8);
+        readonly List<IMonster> _live = new List<IMonster>(8);
+        // The brains already standing, while a round is being placed or re-placed.
+        readonly List<MonsterBrain> _placed = new List<MonsterBrain>(8);
+        // Dead monsters still playing their death effect: they remove themselves, but a Reset or a
+        // new round inside that half second must not leave them on the map root.
+        readonly List<MonsterController> _dying = new List<MonsterController>(8);
+        Material[] _lookMaterials;
         LocalScene _scene;
+        RoadGraph _roads;
         readonly System.Random _random = new System.Random();
         int _kills;
-        // Time.time at which the next monster appears; negative when no respawn is pending.
-        float _respawnAt = -1f;
-        Vector2 _lastPoint;
-        // The win message while it may still be on the status line, so only our own text is hidden.
+        // The 'got one' message while it may still be on the status line, so only our own text is hidden.
         string _shownMessage;
-        // A monster never takes the select that put it on the floor (the placement tap).
+        float _messageUntil = -1f;
+        // Monsters never take the select that put them on the floor (the placement tap).
         int _spawnFrame = -1;
 
-        /// <summary>The live monster, or null when none is on the floor. Behind IMonster so a later
-        /// milestone can swap in a networked monster.</summary>
-        public IMonster Monster => _monster != null ? _monster : null;
+        /// <summary>The live monsters of the round (empty when none). Behind IMonster so a later
+        /// milestone can fill it with networked monsters. Do not keep it across frames' changes:
+        /// a monster leaves the list the moment it dies.</summary>
+        public IReadOnlyList<IMonster> Monsters => _live;
 
-        /// <summary>Monsters killed since the app started.</summary>
+        /// <summary>The round: phase, count, timer, best time. Read-only use.</summary>
+        public MonsterRound Round => _round;
+
+        /// <summary>Monsters killed since the app started, over all rounds.</summary>
         public int Kills => _kills;
 
-        /// <summary>What the live monster is doing (hiding, fleeing, patrolling). Read-only use.</summary>
-        public MonsterBrain Brain => _brain;
-
-        public static string DefeatedText(int kills) => "Monster defeated! Kills: " + kills;
+        /// <summary>Raised when a round starts (first placement or Play again).</summary>
+        public event Action RoundStarted;
+        /// <summary>Raised when the last monster of a round dies.</summary>
+        public event Action RoundWon;
 
         /// <summary>Wires the controller from code (scene builder, tests).</summary>
         public void Configure(MapPlacementController placementController, Material body, Material eye,
             MonoBehaviour selectInput = null, Camera camera = null, StatusView statusView = null,
-            Material reveal = null)
+            Material reveal = null, RoundHudView hudView = null, GameFeedback gameFeedback = null)
         {
             revealMaterial = reveal;
             placement = placementController;
@@ -110,6 +173,8 @@ namespace ArMap.Game
             selectInputProvider = selectInput;
             viewCamera = camera;
             status = statusView;
+            hud = hudView;
+            feedback = gameFeedback;
         }
 
         void OnEnable()
@@ -119,22 +184,18 @@ namespace ArMap.Game
                 Debug.LogError("MonsterGameController: no MapPlacementController wired.", this);
                 return;
             }
-            if (_brain == null) _brain = new MonsterBrain(brain, _random);
             _selectInput = selectInputProvider as ISelectInput;
             if (_selectInput == null)
-                Debug.LogError("MonsterGameController: selectInputProvider must implement ISelectInput; the monster cannot be hit.", this);
+                Debug.LogError("MonsterGameController: selectInputProvider must implement ISelectInput; the monsters cannot be hit.", this);
             else
                 _selectInput.Selected += OnSelected;
             placement.MapShown += OnMapShown;
             placement.MapRemoved += OnMapRemoved;
-            // Robust to ordering: if a map is already on the floor when we enable, spawn now. The
-            // scene is not known then, so taps are tested against the monster alone until the next
-            // MapShown.
-            if (placement.IsPlaced && placement.MapRoot != null)
-            {
-                _brain.SetScene(null, placement.RadiusMetres);
-                SpawnFirst(placement.MapRoot);
-            }
+            if (hud != null) hud.HideAll();
+            // Robust to ordering: if a map is already on the floor when we enable, start now. The
+            // scene is not known then, so the monsters stand on free ground and taps are tested
+            // against the monsters alone until the next MapShown.
+            if (placement.IsPlaced && placement.MapRoot != null) StartRound(placement.MapRoot);
         }
 
         void OnDisable()
@@ -149,41 +210,54 @@ namespace ArMap.Game
             StopGame();
         }
 
-        void Update()
+        void OnDestroy()
         {
-            TickMonster(Time.deltaTime);
-            if (_respawnAt < 0f || Time.time < _respawnAt) return;
-            _respawnAt = -1f;
-            HideOwnMessage();
-            Transform mapRoot = placement != null ? placement.MapRoot : null;
-            if (mapRoot == null || !mapRoot.gameObject.activeInHierarchy) return;
-
-            Spawn(mapRoot, _lastPoint, minRespawnDistanceMetres, null);
+            if (_lookMaterials == null) return;
+            for (int i = 0; i < _lookMaterials.Length; i++)
+            {
+                if (_lookMaterials[i] != null) Destroy(_lookMaterials[i]);
+            }
+            _lookMaterials = null;
         }
 
-        // Runs the brain and shows its result. No allocation: the brain works on value types and
-        // only searches (spot, route) when a move starts.
-        void TickMonster(float deltaTime)
+        // Per frame: the round's clock, every brain, and the HUD (which only rewrites its text when
+        // the shown value changes). No allocation: value types and index loops only.
+        void Update()
         {
-            if (_monster == null || !_monster.IsAlive || _brain == null) return;
-            IMonster monster = _monster;
-            Transform mapRoot = monster.Transform.parent;
-            if (mapRoot == null) return;
+            if (_messageUntil >= 0f && Time.time >= _messageUntil) HideOwnMessage();
+            if (!_round.IsRunning) return;
+
+            float deltaTime = Time.deltaTime;
+            _round.Tick(deltaTime);
+            Transform mapRoot = placement != null ? placement.MapRoot : null;
+            if (mapRoot != null)
+            {
+                Vector2? viewer = ViewerOnMap(mapRoot);
+                for (int i = 0; i < _slots.Count; i++) TickSlot(_slots[i], deltaTime, viewer);
+            }
+            if (hud != null) hud.ShowRound(_round.Left, _round.Total, MonsterRound.WholeSeconds(_round.ElapsedSeconds));
+        }
+
+        void TickSlot(Slot slot, float deltaTime, Vector2? viewer)
+        {
+            IMonster monster = slot.Monster;
+            if (slot.Monster == null || !monster.IsAlive) return;
 
             // Reveal used on it: seen through IMonster, so the game needs no link to the ability.
             bool revealed = monster.IsRevealed;
-            if (revealed && !_wasRevealed) _brain.NotifyRevealed();
-            _wasRevealed = revealed;
+            if (revealed && !slot.WasRevealed) slot.Brain.NotifyRevealed();
+            slot.WasRevealed = revealed;
 
-            _brain.Tick(deltaTime, ViewerOnMap(mapRoot));
-            ApplyPose(monster);
+            slot.Brain.Tick(deltaTime, viewer);
+            ApplyPose(slot);
         }
 
-        void ApplyPose(IMonster monster)
+        static void ApplyPose(Slot slot)
         {
-            Vector2 p = _brain.Position;
-            monster.MoveTo(new Vector3(p.x, 0f, p.y), _brain.HeadingDegrees);
-            monster.SetEmerged(_brain.Emerged);
+            IMonster monster = slot.Monster;
+            Vector2 p = slot.Brain.Position;
+            monster.MoveTo(new Vector3(p.x, 0f, p.y), slot.Brain.HeadingDegrees);
+            monster.SetEmerged(slot.Brain.Emerged);
         }
 
         // The camera in the map-root local frame, on the ground plane (x east, y = z north); null
@@ -201,85 +275,184 @@ namespace ArMap.Game
 
         void OnMapShown(Transform mapRoot, LocalScene scene)
         {
-            _scene = scene;
             if (mapRoot == null)
             {
                 StopGame();
                 return;
             }
-            _brain.SetScene(scene, placement.RadiusMetres);
-            // Between a kill and the respawn: the timer carries on and will use the new scene.
-            if (_respawnAt >= 0f) return;
-
-            if (_monster != null && _monster.IsAlive && _monster.transform.parent == mapRoot
-                && scene != null && SpawnPointPicker.IsInside(XZ(_monster.LocalPosition), scene.RadiusM))
+            SetScene(scene);
+            switch (_round.Phase)
             {
-                // Same monster, same health, same real-world spot, unless a building of the new
-                // scene covers that spot (then the brain moves it out) or it was on the move (then
-                // it heads for a spot of the new scene).
-                _brain.SceneChanged(ViewerOnMap(mapRoot));
-                ApplyPose(_monster);
-                return;
+                case RoundPhase.Running:
+                    KeepMonstersOnNewArea(mapRoot);
+                    break;
+                case RoundPhase.Won:
+                    break; // the win panel stays until Play again or Reset
+                default:
+                    StartRound(mapRoot);
+                    break;
             }
-
-            SpawnFirst(mapRoot);
         }
 
         void OnMapRemoved() => StopGame();
 
+        // The scene every brain works on. The road graph is built once here and shared.
+        void SetScene(LocalScene scene)
+        {
+            _scene = scene;
+            float radius = placement != null ? placement.RadiusMetres : 0f;
+            _roads = MonsterBrain.BuildRoads(scene, radius);
+            for (int i = 0; i < _slots.Count; i++) _slots[i].Brain.SetScene(scene, radius, _roads);
+        }
+
+        // The area changed under a running round (the brains already have the new scene).
+        void KeepMonstersOnNewArea(Transform mapRoot)
+        {
+            Vector2? viewer = ViewerOnMap(mapRoot);
+            float radius = _scene != null ? _scene.RadiusM : placement.RadiusMetres;
+            _placed.Clear();
+            // First the ones that stay: same monster, same health, same real-world spot, unless a
+            // building of the new scene covers that spot (then the brain moves it out) or it was on
+            // the move (then it heads for a spot of the new scene).
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                Slot slot = _slots[i];
+                if (slot.Monster == null) continue;
+                slot.Stays = slot.Monster.transform.parent == mapRoot
+                    && SpawnPointPicker.IsInside(XZ(slot.Monster.LocalPosition), radius);
+                if (!slot.Stays) continue;
+                slot.Brain.SceneChanged(viewer);
+                ApplyPose(slot);
+                _placed.Add(slot.Brain);
+            }
+            // Then the ones the new area left outside: a new spot inside, apart from the others.
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                Slot slot = _slots[i];
+                if (slot.Monster == null || slot.Stays) continue;
+                if (slot.Monster.transform.parent != mapRoot) slot.Monster.transform.SetParent(mapRoot, false);
+                RoundSpawner.Place(slot.Brain, _placed, viewer, minSpawnSeparationMetres);
+                ApplyPose(slot);
+                _placed.Add(slot.Brain);
+            }
+            _placed.Clear();
+        }
+
         void StopGame()
         {
-            _respawnAt = -1f;
+            _round.Reset();
             _scene = null;
+            _roads = null;
             HideOwnMessage();
-            Despawn();
+            DespawnAll();
+            if (feedback != null) feedback.Clear();
+            if (hud != null) hud.HideAll();
         }
 
-        // ---- Spawning ------------------------------------------------------------------------
+        // ---- Round ---------------------------------------------------------------------------
 
-        // Every monster hides behind a building when the scene lists buildings. Without them the
-        // first monster of a map stands on the fixed offset when that is inside the shown area, as
-        // in M1, and later ones (after a kill) get a free ground point, as in M2.
-        void SpawnFirst(Transform mapRoot) => Spawn(mapRoot, null, 0f, groundOffsetXZ);
-
-        void Spawn(Transform mapRoot, Vector2? avoid, float minSeparation, Vector2? preferredWithoutBuildings)
+        /// <summary>"Play again": a new round on the map that is on the floor. Only after a win.
+        /// The HUD button calls it on the phone; on glasses any other trigger calls the same.</summary>
+        public void PlayAgain()
         {
-            Despawn();
+            if (_round.Phase != RoundPhase.Won) return;
+            Transform mapRoot = placement != null && placement.IsPlaced ? placement.MapRoot : null;
             if (mapRoot == null) return;
-            _brain.SetBody(heightMetres, MonsterController.BoundRadiusFor(heightMetres));
-            Vector2 point = _brain.Begin(ViewerOnMap(mapRoot), avoid, minSeparation, preferredWithoutBuildings);
-            var go = new GameObject("Monster");
-            go.transform.SetParent(mapRoot, false);
-            _monster = go.AddComponent<MonsterController>();
-            _monster.Initialize(new Vector3(point.x, 0f, point.y), heightMetres, bodyMaterial, eyeMaterial,
-                idleBob, Mathf.Max(1, hitsToKill), revealMaterial);
-            _monster.Died += OnMonsterDied;
-            _wasRevealed = false;
-            ApplyPose(_monster);
-            _lastPoint = point;
-            _spawnFrame = Time.frameCount;
+            StartRound(mapRoot);
         }
 
-        void Despawn()
+        void StartRound(Transform mapRoot)
         {
-            if (_monster == null)
+            DespawnAll();
+            HideOwnMessage();
+            if (hud != null) hud.HideWin();
+            if (mapRoot == null) return;
+
+            int count = Mathf.Max(1, monstersPerRound);
+            float radius = placement.RadiusMetres;
+            Vector2? viewer = ViewerOnMap(mapRoot);
+            _placed.Clear();
+            for (int i = 0; i < count; i++)
             {
-                _monster = null; // drop a reference to a monster that removed itself
-                return;
+                MonsterLook look = LookFor(i);
+                float height = Mathf.Max(0.01f, heightMetres * Mathf.Clamp(look.size, 0.6f, 1.5f));
+                var slot = new Slot { Brain = new MonsterBrain(brain, _random), Colour = look.colour, Height = height };
+                slot.Brain.SetScene(_scene, radius, _roads);
+                slot.Brain.SetBody(height, MonsterController.BoundRadiusFor(height));
+                // Every monster hides behind a building when the scene lists buildings. Without
+                // them the first one stands on the fixed offset when that is inside the shown area,
+                // as in M1, and the others get free ground points.
+                Vector2 point = RoundSpawner.Place(slot.Brain, _placed, viewer, minSpawnSeparationMetres,
+                    i == 0 ? groundOffsetXZ : (Vector2?)null);
+                _placed.Add(slot.Brain);
+
+                var go = new GameObject("Monster " + (i + 1));
+                go.transform.SetParent(mapRoot, false);
+                slot.Monster = go.AddComponent<MonsterController>();
+                slot.Monster.Initialize(new Vector3(point.x, 0f, point.y), height, MaterialFor(i), eyeMaterial,
+                    idleBob, Mathf.Max(1, hitsToKill), revealMaterial);
+                slot.Monster.Died += OnMonsterDied;
+                ApplyPose(slot);
+                _slots.Add(slot);
+                _live.Add(slot.Monster);
             }
-            _monster.Died -= OnMonsterDied;
-            if (Application.isPlaying) Destroy(_monster.gameObject);
-            else DestroyImmediate(_monster.gameObject);
-            _monster = null;
+            _placed.Clear();
+            _spawnFrame = Time.frameCount;
+            _round.Begin(_slots.Count);
+            if (hud != null) hud.ShowRound(_round.Left, _round.Total, 0);
+            Debug.Log($"[ArMap] round started, {_slots.Count} monsters");
+            RoundStarted?.Invoke();
+        }
+
+        MonsterLook LookFor(int index)
+            => looks != null && looks.Length > 0 ? looks[index % looks.Length] : new MonsterLook(new Color(0.30f, 0.82f, 0.28f), 1f);
+
+        // A runtime copy of the body material per look: same shader and settings (opaque, depth
+        // write, stencil 1), another colour. Made once, shared by every round, destroyed with us.
+        // Without a body material MonsterController falls back to its own green one.
+        Material MaterialFor(int index)
+        {
+            if (bodyMaterial == null || looks == null || looks.Length == 0) return bodyMaterial;
+            if (_lookMaterials == null || _lookMaterials.Length != looks.Length) _lookMaterials = new Material[looks.Length];
+            int k = index % looks.Length;
+            if (_lookMaterials[k] == null)
+            {
+                _lookMaterials[k] = new Material(bodyMaterial) { name = bodyMaterial.name + " look " + k };
+                _lookMaterials[k].SetColor("_Color", looks[k].colour);
+            }
+            return _lookMaterials[k];
+        }
+
+        void DespawnAll()
+        {
+            for (int i = 0; i < _slots.Count; i++)
+            {
+                MonsterController monster = _slots[i].Monster;
+                if (monster == null) continue;
+                monster.Died -= OnMonsterDied;
+                DestroyNow(monster.gameObject);
+            }
+            _slots.Clear();
+            _live.Clear();
+            for (int i = 0; i < _dying.Count; i++)
+            {
+                if (_dying[i] != null) DestroyNow(_dying[i].gameObject);
+            }
+            _dying.Clear();
+        }
+
+        static void DestroyNow(GameObject go)
+        {
+            if (Application.isPlaying) Destroy(go);
+            else DestroyImmediate(go);
         }
 
         // ---- Fight ---------------------------------------------------------------------------
 
         void OnSelected(SelectArgs args)
         {
-            IMonster monster = Monster;
-            if (monster == null || !monster.IsAlive || Time.frameCount == _spawnFrame) return;
-            Transform mapRoot = monster.Transform != null ? monster.Transform.parent : null;
+            if (!_round.IsRunning || _live.Count == 0 || Time.frameCount == _spawnFrame) return;
+            Transform mapRoot = placement != null ? placement.MapRoot : null;
             if (mapRoot == null) return;
 
             Ray worldRay;
@@ -296,43 +469,74 @@ namespace ArMap.Game
 
             MonsterHitTest.ToMapLocal(mapRoot, worldRay, out Vector3 origin, out Vector3 direction);
 
-            TapResult result = MonsterHitTest.Evaluate(origin, direction, monster.LocalPosition,
-                monster.HeightMetres, monster.RadiusMetres, Mathf.Tan(aimAssistDegrees * Mathf.Deg2Rad),
-                _scene != null ? _scene.Layers : null);
-            if (result == TapResult.Miss) return;
-            if (result == TapResult.Blocked)
+            int index = MonsterHitTest.Select(origin, direction, _live, Mathf.Tan(aimAssistDegrees * Mathf.Deg2Rad),
+                _scene != null ? _scene.Layers : null, out TapResult result);
+            if (index < 0)
             {
-                Debug.Log("[ArMap] monster tap blocked by a building");
+                if (result == TapResult.Blocked) Debug.Log("[ArMap] monster tap blocked by a building");
                 return;
             }
 
+            // The killing hit takes the slot out of the lists (OnMonsterDied), so hold on to it.
+            Slot slot = _slots[index];
+            IMonster monster = slot.Monster;
             monster.ApplyDamage(1f);
             Debug.Log($"[ArMap] monster hit, health {monster.Health:0.#}/{monster.MaxHealth:0.#}");
-            if (monster.IsAlive && _brain != null)
-            {
-                _brain.NotifyHit(ViewerOnMap(mapRoot));
-                Debug.Log(_brain.Move == MoveKind.Walk ? "[ArMap] monster flees along the road" : "[ArMap] monster burrows away");
-            }
+            if (!monster.IsAlive) return;
+
+            if (feedback != null) feedback.Hit(mapRoot, monster.LocalPosition, slot.Height, slot.Colour);
+            slot.Brain.NotifyHit(ViewerOnMap(mapRoot));
+            Debug.Log(slot.Brain.Move == MoveKind.Walk ? "[ArMap] monster flees along the road" : "[ArMap] monster burrows away");
         }
 
         void OnMonsterDied(IMonster monster)
         {
-            _kills++;
-            _lastPoint = XZ(monster.LocalPosition);
-            _respawnAt = Time.time + Mathf.Max(0f, respawnDelaySeconds);
-            Debug.Log($"[ArMap] monster defeated, kills {_kills}");
-            if (status != null)
+            int index = _live.IndexOf(monster);
+            if (index < 0) return;
+            Slot slot = _slots[index];
+            _slots.RemoveAt(index);
+            _live.RemoveAt(index);
+            slot.Monster.Died -= OnMonsterDied;
+            for (int i = _dying.Count - 1; i >= 0; i--)
             {
-                _shownMessage = DefeatedText(_kills);
+                if (_dying[i] == null) _dying.RemoveAt(i);
+            }
+            _dying.Add(slot.Monster);
+
+            _kills++;
+            Transform mapRoot = slot.Monster.transform.parent;
+            if (feedback != null) feedback.Kill(mapRoot, monster.LocalPosition, slot.Height, slot.Colour);
+
+            if (_round.RegisterKill())
+            {
+                Debug.Log($"[ArMap] round won in {_round.ElapsedSeconds:0.0} s, best {_round.BestSeconds:0.0} s");
+                HideOwnMessage();
+                if (feedback != null) feedback.Win();
+                if (hud != null)
+                {
+                    hud.HideRound();
+                    hud.ShowWin(_round.ElapsedSeconds, _round.BestSeconds, _round.LastWinWasBest);
+                }
+                RoundWon?.Invoke();
+                return;
+            }
+
+            Debug.Log($"[ArMap] monster defeated, {_round.Left} of {_round.Total} left");
+            if (hud != null) hud.ShowRound(_round.Left, _round.Total, MonsterRound.WholeSeconds(_round.ElapsedSeconds));
+            if (status != null && killMessageSeconds > 0f)
+            {
+                _shownMessage = MonsterRound.KillText(_round.Left);
+                _messageUntil = Time.time + killMessageSeconds;
                 status.ShowMessage(_shownMessage);
             }
         }
 
-        // Hides the win message unless something else has taken the status line since.
+        // Hides the 'got one' message unless something else has taken the status line since.
         void HideOwnMessage()
         {
             string message = _shownMessage;
             _shownMessage = null;
+            _messageUntil = -1f;
             if (message != null && status != null && status.IsVisible && status.CurrentText == message) status.Hide();
         }
 

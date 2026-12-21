@@ -1,5 +1,6 @@
-// M3, the Reveal ability: one press shows the live monster through the buildings for a few seconds
-// and sends a ring across the ground, then the ability is locked for a cooldown.
+// M3, the Reveal ability: one press shows every live monster through the buildings for a few
+// seconds and sends a ring across the ground, then the ability is locked for a cooldown.
+// (M5: a round has several monsters; all of them are revealed, and each then runs as in M4.)
 //
 // Reveal only SHOWS the monster (IMonster.SetRevealed). It does not touch the fight: a select that
 // is blocked by a building is still blocked while the silhouette is up.
@@ -11,12 +12,13 @@
 //   * The button is visible only while a map is on the floor (MapShown .. MapRemoved).
 //   * The cooldown counts from the press and keeps running through area changes and Reset, so
 //     taking the map off the floor is no way around it.
-//   * The reveal applies to the monster that was alive at the press. One that respawns inside the
-//     window is not revealed (unless `revealRespawned` is switched on).
+//   * The reveal applies to the monsters that were alive at the press. Ones that appear inside
+//     the window (Play again) are not revealed (unless `revealRespawned` is switched on).
 //   * No live monster at the press: the ring still plays and the cooldown still starts.
 //   * Reset: the silhouette and the ring go at once. Area change: the ring goes (the radius
 //     changed); a monster that survives the change keeps its silhouette until the window ends.
 // The timing itself is RevealCooldown (plain class, unit-tested).
+using System.Collections.Generic;
 using ArMap.App;
 using ArMap.Mappls;
 using UnityEngine;
@@ -55,12 +57,16 @@ namespace ArMap.Game
         float _radius;
         bool _mapShown;
         bool _revealing;
-        IMonster _revealed;
+        readonly List<IMonster> _revealed = new List<IMonster>(8);
         // What the button shows now: -1 nothing yet, 0 the ready caption, n the seconds left.
         int _shownSeconds = -1;
 
         /// <summary>True while the reveal window is open.</summary>
         public bool IsRevealing => _revealing;
+
+        /// <summary>Raised on every press that used the ability (not on presses during the
+        /// cooldown). For feedback such as the reveal sound.</summary>
+        public event System.Action Activated;
 
         /// <summary>Wires the ability from code (scene builder, tests).</summary>
         public void Configure(MapPlacementController placementController, MonsterGameController gameController,
@@ -115,11 +121,11 @@ namespace ArMap.Game
 
             EndRevealVisual();
             _revealing = true;
-            IMonster monster = game != null ? game.Monster : null;
-            if (monster != null && monster.IsAlive) Reveal(monster);
+            RevealLiveMonsters();
             PlayPulse();
             RefreshButton(now);
-            Debug.Log(_revealed != null ? "[ArMap] reveal used" : "[ArMap] reveal used, no live monster");
+            Debug.Log(_revealed.Count > 0 ? "[ArMap] reveal used, monsters shown: " + _revealed.Count : "[ArMap] reveal used, no live monster");
+            Activated?.Invoke();
         }
 
         void Update()
@@ -131,14 +137,9 @@ namespace ArMap.Game
                 {
                     EndReveal();
                 }
-                else if (revealRespawned && game != null)
+                else if (revealRespawned)
                 {
-                    IMonster monster = game.Monster;
-                    if (monster != null && monster.IsAlive && !ReferenceEquals(monster, _revealed))
-                    {
-                        EndRevealVisual();
-                        Reveal(monster);
-                    }
+                    RevealLiveMonsters();
                 }
             }
             if (_mapShown) RefreshButton(now);
@@ -173,10 +174,18 @@ namespace ArMap.Game
 
         // ---- Reveal --------------------------------------------------------------------------
 
-        void Reveal(IMonster monster)
+        // Shows every live monster that is not shown yet. No allocation.
+        void RevealLiveMonsters()
         {
-            monster.SetRevealed(true);
-            _revealed = monster;
+            IReadOnlyList<IMonster> monsters = game != null ? game.Monsters : null;
+            if (monsters == null) return;
+            for (int i = 0; i < monsters.Count; i++)
+            {
+                IMonster monster = monsters[i];
+                if (monster == null || !monster.IsAlive || monster.IsRevealed) continue;
+                monster.SetRevealed(true);
+                if (monster.IsRevealed) _revealed.Add(monster); // false when it has nothing to draw with
+            }
         }
 
         // Closes the window (the cooldown keeps running) and takes the silhouette away.
@@ -189,11 +198,14 @@ namespace ArMap.Game
 
         void EndRevealVisual()
         {
-            IMonster monster = _revealed;
-            _revealed = null;
-            // A monster that was killed or replaced has already destroyed itself, silhouette included.
-            if (monster == null || (monster is Object unityObject && unityObject == null)) return;
-            monster.SetRevealed(false);
+            for (int i = 0; i < _revealed.Count; i++)
+            {
+                IMonster monster = _revealed[i];
+                // A monster that was killed or replaced has already destroyed itself, silhouette included.
+                if (monster == null || (monster is Object unityObject && unityObject == null)) continue;
+                monster.SetRevealed(false);
+            }
+            _revealed.Clear();
         }
 
         // ---- Ring ----------------------------------------------------------------------------

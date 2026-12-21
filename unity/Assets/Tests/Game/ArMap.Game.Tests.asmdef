@@ -5,6 +5,7 @@
         "ArMap.Game",
         "ArMap.App",
         "ArMap.Mappls",
+        "UnityEngine.UI",
         "UnityEngine.TestRunner",
         "UnityEditor.TestRunner"
     ],

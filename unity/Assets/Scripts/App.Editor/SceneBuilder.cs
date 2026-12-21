@@ -59,7 +59,7 @@ namespace ArMap.App.Editor
             UnityEventTools.AddPersistentListener(ui.ZoomIn.onClick, controller.ZoomIn);
             ui.Controls.Configure(controller, ui.Info, ui.AreaSmaller, ui.AreaLarger, ui.ZoomOut, ui.ZoomIn);
 
-            CreateGame(controller, input, camera, ui.Status, ui.Reveal);
+            CreateGame(controller, input, camera, ui);
 
             EditorSceneManager.MarkSceneDirty(scene);
             if (!EditorSceneManager.SaveScene(scene, ScenePath))
@@ -152,9 +152,13 @@ namespace ArMap.App.Editor
         // App's select input (taps), the AR camera (tap -> ray) and the status line (win message).
         // The Reveal button is part of the HUD but belongs to the game: RevealAbility shows it only
         // while a map is placed, so it is saved inactive.
-        static void CreateGame(MapPlacementController controller, MonoBehaviour selectInput, Camera camera,
-            StatusView status, Button revealButton)
+        // M5 adds the round HUD and win panel (CreateRoundHud) and the feedback (bursts, haptics,
+        // generated sound). The AudioListener sits on the Game object: the sound is 2D, so where the
+        // listener is does not matter, and the scene has no other one.
+        static void CreateGame(MapPlacementController controller, MonoBehaviour selectInput, Camera camera, UiParts ui)
         {
+            StatusView status = ui.Status;
+            Button revealButton = ui.Reveal;
             Material body = LoadOrCreateMaterial("Monster_body", LocalSceneRenderer.ShaderName);
             body.SetColor("_Color", new Color(0.30f, 0.82f, 0.28f));   // bright "Godzilla-toy" green
             body.SetFloat("_ZWrite", 1f);                               // opaque + depth -> occluded by buildings
@@ -188,12 +192,103 @@ namespace ArMap.App.Editor
             scan.renderQueue = -1;
             EditorUtility.SetDirty(scan);
 
-            game.Configure(controller, body, eye, selectInput, camera, status, xray);
-
             var reveal = go.AddComponent<RevealAbility>();
             reveal.Configure(controller, game, revealButton, revealButton.GetComponentInChildren<Text>(true), scan);
             UnityEventTools.AddPersistentListener(revealButton.onClick, reveal.Activate);
             revealButton.gameObject.SetActive(false);
+
+            // M5 feedback. The material asset keeps the ArMap/Confetti shader in the player build.
+            Material fx = LoadOrCreateMaterial("Monster_fx", BurstEffect.ShaderName);
+            fx.SetColor("_Color", Color.white);
+            fx.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Geometry;
+            EditorUtility.SetDirty(fx);
+
+            go.AddComponent<AudioListener>();
+            var audio = go.AddComponent<AudioSource>();
+            audio.playOnAwake = false;
+            audio.loop = false;
+            audio.spatialBlend = 0f;     // 2D
+            audio.dopplerLevel = 0f;
+            var feedback = go.AddComponent<GameFeedback>();
+            feedback.Configure(fx, audio, reveal);
+
+            RoundHudView hud = CreateRoundHud(go, ui, out Button playAgain);
+            game.Configure(controller, body, eye, selectInput, camera, status, xray, hud, feedback);
+            UnityEventTools.AddPersistentListener(playAgain.onClick, game.PlayAgain);
+        }
+
+        // M5 overlay of the game, all saved inactive (the game shows it):
+        //   Round Panel  a third bar under the status and info bars: "Monsters left: 2 / 3   0:42".
+        //                Top bars end at 270 units; this one spans 284..360, far above the buttons
+        //                (bottom 344 units) and clear of the status text.
+        //   Win Blocker  full screen, FIRST child of the canvas: it is drawn and hit-tested behind
+        //                everything else, so Reset / Area / Zoom / Reveal still take their taps while
+        //                every other touch lands on it and never reaches the game.
+        //   Win Panel    a card in the middle of the safe area, last child (on top).
+        static RoundHudView CreateRoundHud(GameObject gameGo, UiParts ui, out Button playAgain)
+        {
+            const float roundTop = Margin + 150f + Gap + 76f + Gap;
+            GameObject roundPanel = CreateTopBar(ui.Root, "Round Panel", roundTop, 76f);
+            Text roundText = CreateLabel(roundPanel.transform, "Round Text", ui.Font, 38, new Color(1f, 0.9f, 0.35f), 16f);
+            roundText.resizeTextForBestFit = true;
+            roundText.resizeTextMinSize = 22;
+            roundText.resizeTextMaxSize = 38;
+            roundText.text = MonsterRound.HudText(3, 3, 0);
+            roundPanel.SetActive(false);
+
+            var blocker = new GameObject("Win Blocker", typeof(RectTransform));
+            blocker.transform.SetParent(ui.Canvas, false);
+            blocker.transform.SetAsFirstSibling();
+            var blockerRect = (RectTransform)blocker.transform;
+            blockerRect.anchorMin = Vector2.zero;
+            blockerRect.anchorMax = Vector2.one;
+            blockerRect.offsetMin = Vector2.zero;
+            blockerRect.offsetMax = Vector2.zero;
+            var blockerImage = blocker.AddComponent<Image>();
+            blockerImage.color = new Color(0f, 0f, 0f, 0.35f);
+            blockerImage.raycastTarget = true;
+            blocker.SetActive(false);
+
+            var winPanel = new GameObject("Win Panel", typeof(RectTransform));
+            winPanel.transform.SetParent(ui.Root, false);
+            var winRect = (RectTransform)winPanel.transform;
+            winRect.anchorMin = winRect.anchorMax = winRect.pivot = new Vector2(0.5f, 0.5f);
+            winRect.anchoredPosition = new Vector2(0f, 60f);
+            winRect.sizeDelta = new Vector2(840f, 660f);
+            var winImage = winPanel.AddComponent<Image>();
+            winImage.color = new Color(0.07f, 0.08f, 0.12f, 0.93f);
+            winImage.raycastTarget = true;
+
+            Text title = CreateLabel(winPanel.transform, "Win Title", ui.Font, 96, new Color(1f, 0.86f, 0.2f), 24f);
+            SetBand(title, 0.66f, 0.97f);
+            title.fontStyle = FontStyle.Bold;
+            title.resizeTextForBestFit = true;
+            title.resizeTextMinSize = 40;
+            title.resizeTextMaxSize = 96;
+            title.text = MonsterRound.WinTitle;
+
+            Text body = CreateLabel(winPanel.transform, "Win Body", ui.Font, 58, Color.white, 24f);
+            SetBand(body, 0.33f, 0.66f);
+            body.resizeTextForBestFit = true;
+            body.resizeTextMinSize = 30;
+            body.resizeTextMaxSize = 58;
+            body.text = MonsterRound.WinBody(0f, 0f, true);
+
+            playAgain = CreateButton(winPanel.transform, "Play Again Button", "Play again", ui.Font, 0.5f, 0f, 44f, 480f);
+            playAgain.GetComponent<Image>().color = new Color(0.16f, 0.52f, 0.22f, 0.96f); // toy green
+            winPanel.SetActive(false);
+
+            var hud = gameGo.AddComponent<RoundHudView>();
+            hud.Configure(roundPanel, roundText, winPanel, blocker, title, body);
+            return hud;
+        }
+
+        // Keeps a stretched label inside a horizontal band of its parent (fractions of the height).
+        static void SetBand(Text label, float bottom, float top)
+        {
+            var rect = (RectTransform)label.transform;
+            rect.anchorMin = new Vector2(0f, bottom);
+            rect.anchorMax = new Vector2(1f, top);
         }
 
         static LocalSceneRenderer CreateMapRoot()
@@ -249,6 +344,9 @@ namespace ArMap.App.Editor
             public MapControlsView Controls;
             public Text Info;
             public Button Reset, AreaSmaller, AreaLarger, ZoomOut, ZoomIn, Reveal;
+            // For the game's own overlay (CreateRoundHud).
+            public Transform Canvas, Root;
+            public Font Font;
         }
 
         // Canvas units: the scaler maps the screen width to 1080 units, so on a ~411 dp wide phone
@@ -292,6 +390,9 @@ namespace ArMap.App.Editor
             Transform root = safeGo.transform;
 
             Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            ui.Canvas = canvasGo.transform;
+            ui.Root = root;
+            ui.Font = font;
 
             // Top: status banner, then the always-visible info line under it.
             const float statusHeight = 150f, infoHeight = 76f;

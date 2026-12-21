@@ -56,7 +56,15 @@ namespace ArMap.Game
         /// </summary>
         public static TapResult Evaluate(Vector3 origin, Vector3 direction, Vector3 feet, float height, float radius,
             float aimAssistTan, IReadOnlyList<LayerMesh> layers)
+            => Evaluate(origin, direction, feet, height, radius, aimAssistTan, layers, out _);
+
+        /// <summary>As above; <paramref name="aimDistance"/> is how far along the ray (local metres)
+        /// the monster is reached or would be reached, for choosing between several monsters.
+        /// Meaningless on a Miss.</summary>
+        public static TapResult Evaluate(Vector3 origin, Vector3 direction, Vector3 feet, float height, float radius,
+            float aimAssistTan, IReadOnlyList<LayerMesh> layers, out float aimDistance)
         {
+            aimDistance = 0f;
             if (!(height > 0f) || !(radius > 0f)) return TapResult.Miss;
             float r = Mathf.Min(radius, height * 0.5f);
             Vector3 a = new Vector3(feet.x, feet.y + r, feet.z);
@@ -69,14 +77,17 @@ namespace ArMap.Game
             if (distance > r + assist) return TapResult.Miss;
 
             Vector3 aimDirection;
-            float aimDistance;
             if (distance <= r)
             {
                 // Entry point of the tapped ray into the capsule (exact for the sphere around the
                 // nearest axis point, which is the capsule's cross-section there).
                 aimDirection = direction;
                 aimDistance = t - Mathf.Sqrt(r * r - distance * distance);
-                if (aimDistance <= 0f) return TapResult.Hit; // the viewer is touching the monster
+                if (aimDistance <= 0f)
+                {
+                    aimDistance = 0f;
+                    return TapResult.Hit; // the viewer is touching the monster
+                }
             }
             else
             {
@@ -88,6 +99,45 @@ namespace ArMap.Game
             }
 
             return TryHitOccluder(layers, origin, aimDirection, aimDistance, out _) ? TapResult.Blocked : TapResult.Hit;
+        }
+
+        /// <summary>
+        /// M5, several monsters: which one does this select reach? Each live monster is tested on
+        /// its own against the buildings (<see cref="Evaluate(Vector3, Vector3, Vector3, float, float, float, IReadOnlyList{LayerMesh}, out float)"/>);
+        /// of those the ray reaches, the nearest along the ray wins. Only buildings block: a monster
+        /// standing in front of another never shields it, the nearer one simply takes the hit.
+        /// Returns the index into <paramref name="monsters"/>, or -1 with <paramref name="result"/>
+        /// = Blocked (the ray went to a monster but every such monster is behind a building) or
+        /// Miss. Null and dead entries are skipped. No allocation.
+        /// </summary>
+        public static int Select(Vector3 origin, Vector3 direction, IReadOnlyList<IMonster> monsters,
+            float aimAssistTan, IReadOnlyList<LayerMesh> layers, out TapResult result)
+        {
+            result = TapResult.Miss;
+            int best = -1;
+            float bestDistance = float.MaxValue;
+            if (monsters == null) return -1;
+            for (int i = 0; i < monsters.Count; i++)
+            {
+                IMonster monster = monsters[i];
+                if (monster == null || !monster.IsAlive) continue;
+                TapResult one = Evaluate(origin, direction, monster.LocalPosition, monster.HeightMetres,
+                    monster.RadiusMetres, aimAssistTan, layers, out float distance);
+                if (one == TapResult.Hit)
+                {
+                    if (distance < bestDistance)
+                    {
+                        bestDistance = distance;
+                        best = i;
+                    }
+                }
+                else if (one == TapResult.Blocked && best < 0)
+                {
+                    result = TapResult.Blocked;
+                }
+            }
+            if (best >= 0) result = TapResult.Hit;
+            return best;
         }
 
         /// <summary>Nearest front-facing occluder triangle along the ray, closer than

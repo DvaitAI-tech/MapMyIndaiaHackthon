@@ -117,6 +117,9 @@ namespace ArMap.Game
         public Vector2 Spot => _spot;
         /// <summary>The building it hides behind; null when the spot is plain free ground.</summary>
         public BuildingInfo SpotBuilding => _building;
+        /// <summary>Unit vector from the viewer through the building to the spot at the moment of
+        /// the pick; zero when the spot is plain free ground.</summary>
+        public Vector2 SpotAway => _away;
         public bool HasRoads => _roads != null;
         public RoadGraph Roads => _roads;
 
@@ -130,11 +133,34 @@ namespace ArMap.Game
         /// <summary>The shown scene. Builds the road graph (allocates; once per scene). A null
         /// scene, or one without Buildings / Roads, is fine.</summary>
         public void SetScene(LocalScene scene, float fallbackRadiusM)
+            => SetScene(scene, fallbackRadiusM, BuildRoads(scene, fallbackRadiusM));
+
+        /// <summary>M5: the same with a road graph built once by the caller
+        /// (<see cref="BuildRoads"/>) and shared by all the monsters of a round. The graph is only
+        /// read and searched from the main thread, one search at a time.</summary>
+        public void SetScene(LocalScene scene, float fallbackRadiusM, RoadGraph roads)
         {
             _radius = scene != null ? scene.RadiusM : fallbackRadiusM;
             _layers = scene != null ? scene.Layers : null;
             _buildings = scene != null ? scene.Buildings : null;
-            _roads = scene != null ? RoadGraph.Build(scene.Roads, _radius * RoadRadiusFraction) : null;
+            _roads = scene != null ? roads : null;
+        }
+
+        /// <summary>The road graph of a scene, as SetScene builds it. Null without a scene.</summary>
+        public static RoadGraph BuildRoads(LocalScene scene, float fallbackRadiusM)
+            => scene != null ? RoadGraph.Build(scene.Roads, scene.RadiusM * RoadRadiusFraction) : null;
+
+        /// <summary>M5: starts Hiding on a spot chosen by the caller (the round's spawner keeps the
+        /// best of several <see cref="Begin"/> picks). <paramref name="away"/> is the unit vector
+        /// from the viewer through the building to the spot, zero on plain free ground.</summary>
+        public Vector2 BeginAt(Vector2 spot, Vector2 away, BuildingInfo building)
+        {
+            _spot = spot;
+            _away = away;
+            _building = building;
+            _heading = 0f;
+            Arrive();
+            return _position;
         }
 
         /// <summary>A new monster: picks where it stands and starts Hiding there.</summary>
