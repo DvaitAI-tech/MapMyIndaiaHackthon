@@ -1,0 +1,97 @@
+// Contract between the data layer (ArMap.Mappls) and the AR app (ArMap.App).
+// Owned by the orchestrator: neither side changes this file without asking.
+//
+// LOCAL FRAME (the only frame the AR side ever sees):
+//   metres, origin = the requested centre point at ground level,
+//   x = east, y = up, z = NORTH. This is Unity's left-handed frame with +z pointing north.
+// The tile frame (x east, y up, z SOUTH) is converted to the local frame in exactly one
+// place: the data layer's scene builder (negate z, flip triangle winding). The AR side
+// never flips an axis; it only scales and rotates the map root.
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace ArMap.Mappls
+{
+    /// <summary>WGS84 position in degrees.</summary>
+    public readonly struct GeoPoint
+    {
+        public readonly double Lat;
+        public readonly double Lng;
+        public GeoPoint(double lat, double lng) { Lat = lat; Lng = lng; }
+        public override string ToString() => $"{Lat:F6},{Lng:F6}";
+    }
+
+    /// <summary>One draw call worth of geometry, in the local frame. Plain arrays so it can be
+    /// built off the main thread and tested without Unity.</summary>
+    public sealed class LayerMesh
+    {
+        /// <summary>building, roof, road, bridge, water or area.</summary>
+        public string Layer;
+        /// <summary>Material name from the tile (free text; map it to a colour, do not parse it).</summary>
+        public string Material;
+        /// <summary>x,y,z triples in local metres. Length = 3 * vertex count.</summary>
+        public float[] Positions;
+        /// <summary>Triangle list, clockwise front faces (Unity convention). May exceed 65,535 vertices.</summary>
+        public int[] Indices;
+
+        public int VertexCount => Positions == null ? 0 : Positions.Length / 3;
+        public int TriangleCount => Indices == null ? 0 : Indices.Length / 3;
+    }
+
+    /// <summary>Everything within RadiusM of Centre, ready to turn into meshes.</summary>
+    public sealed class LocalScene
+    {
+        public GeoPoint Centre;
+        public float RadiusM;
+        /// <summary>One entry per layer+material, already merged across tiles.</summary>
+        public IReadOnlyList<LayerMesh> Layers;
+        /// <summary>Tallest point in metres above ground, for framing and label height.</summary>
+        public float MaxHeightM;
+    }
+
+    /// <summary>The AR side depends on this and nothing else from the data layer.</summary>
+    public interface ILocalSceneSource
+    {
+        /// <summary>Fetches and decodes the surroundings. Safe to call from the main thread; heavy work
+        /// must not block it. Throws MapplsException with a user-presentable message on failure.</summary>
+        Task<LocalScene> LoadAsync(GeoPoint centre, float radiusM, CancellationToken ct);
+    }
+
+    /// <summary>One nearby place, positioned in the same local frame as the LocalScene loaded
+    /// for the same centre, so a label at (X, Z) sits on the matching building.</summary>
+    public sealed class PlaceInfo
+    {
+        /// <summary>Mappls place id, for a later details call. Never null.</summary>
+        public string Id;
+        /// <summary>Display name. Never null or empty (places without a name are dropped).</summary>
+        public string Name;
+        /// <summary>Human-readable category ("Cafe", "ATM"), or null when the API gives none.</summary>
+        public string Category;
+        /// <summary>One-line address, or null.</summary>
+        public string Address;
+        /// <summary>Opening hours as display text, or null.</summary>
+        public string Hours;
+        public GeoPoint Position;
+        /// <summary>Local metres east of the centre.</summary>
+        public float X;
+        /// <summary>Local metres north of the centre.</summary>
+        public float Z;
+        /// <summary>Straight-line ground distance from the centre, metres.</summary>
+        public float DistanceM;
+    }
+
+    /// <summary>The AR side's only way to get places.</summary>
+    public interface IPlaceSource
+    {
+        /// <summary>Places within radiusM of centre, nearest first, at most maxCount. Safe to call
+        /// from the main thread. An area with no places gives an empty list, not an error.
+        /// Throws MapplsException with a user-presentable message on failure.</summary>
+        Task<IReadOnlyList<PlaceInfo>> LoadNearbyAsync(GeoPoint centre, float radiusM, int maxCount, CancellationToken ct);
+    }
+
+    public class MapplsException : System.Exception
+    {
+        public MapplsException(string message, System.Exception inner = null) : base(message, inner) { }
+    }
+}

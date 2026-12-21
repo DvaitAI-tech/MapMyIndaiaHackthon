@@ -1,0 +1,25 @@
+{
+    "name": "ArMap.App.Tests.Editor",
+    "rootNamespace": "ArMap.App.Tests",
+    "references": [
+        "ArMap.App",
+        "ArMap.Mappls",
+        "UnityEngine.TestRunner",
+        "UnityEditor.TestRunner"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": true,
+    "precompiledReferences": [
+        "nunit.framework.dll"
+    ],
+    "autoReferenced": false,
+    "defineConstraints": [
+        "UNITY_INCLUDE_TESTS"
+    ],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

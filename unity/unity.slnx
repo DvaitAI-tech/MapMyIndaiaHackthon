@@ -1,0 +1,7 @@
+﻿<Solution>
+  <Project Path="ArMap.App.Editor.csproj" />
+  <Project Path="ArMap.App.csproj" />
+  <Project Path="ArMap.App.Tests.Editor.csproj" />
+  <Project Path="ArMap.App.ArFoundation.csproj" />
+  <Project Path="ArMap.Mappls.csproj" />
+</Solution>

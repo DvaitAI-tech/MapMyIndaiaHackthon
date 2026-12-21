@@ -1,0 +1,25 @@
+.env
+msk_*
+mpk_*
+*.glb
+__pycache__/
+# Unity
+[Ll]ibrary/
+[Tt]emp/
+.utmp/
+[Oo]bj/
+[Bb]uild/
+[Bb]uilds/
+[Ll]ogs/
+[Uu]ser[Ss]ettings/
+*.apk
+*.aab
+*.csproj
+*.sln
+.vs/
+# Publishable Mappls key copied from .env by the editor installer (never commit)
+unity/Assets/Resources/MapplsKey.txt
+unity/Assets/Resources/MapplsKey.txt.meta
+# Desktop harness for the data layer: keep its project files, ignore its build output
+!tools/mappls-harness/**/*.csproj
+tools/mappls-harness/**/bin/
