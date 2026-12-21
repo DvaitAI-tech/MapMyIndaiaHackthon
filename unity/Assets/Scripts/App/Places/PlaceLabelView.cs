@@ -60,6 +60,32 @@ namespace ArMap.App
         public float DetailLineHeight => Mathf.Ceil(detailFontSize * 1.2f);
         public float PlateHeight => 2f * (paddingY + border) + NameLineHeight + DetailLineHeight;
         public float LevelStep => PlateHeight + Mathf.Max(levelGap, appearMargin + 1f);
+
+        /// <summary>The look of the one label for the place being looked at: larger, with a
+        /// yellow rim and dot, so it reads as "this one" next to the plain dots.</summary>
+        public static PlaceLabelStyle Highlighted()
+        {
+            return new PlaceLabelStyle
+            {
+                nameFontSize = 50,
+                detailFontSize = 36,
+                plateMinWidth = 180f,
+                plateMaxWidth = 640f,
+                paddingX = 22f,
+                paddingY = 12f,
+                border = 4f,
+                maxNameChars = 36,
+                maxCategoryChars = 24,
+                pinLength = 64f,
+                pinWidth = 6f,
+                dotSize = 26f,
+                plateColor = new Color(0.04f, 0.05f, 0.07f, 0.95f),
+                borderColor = new Color(1f, 0.86f, 0.2f, 1f),
+                detailColor = new Color(1f, 0.93f, 0.6f, 1f),
+                pinColor = new Color(1f, 0.86f, 0.2f, 1f),
+                dotColor = new Color(1f, 0.86f, 0.2f, 1f),
+            };
+        }
     }
 
     public sealed class PlaceLabelView

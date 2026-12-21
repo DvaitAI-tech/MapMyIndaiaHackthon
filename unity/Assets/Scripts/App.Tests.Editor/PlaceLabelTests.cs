@@ -373,6 +373,8 @@ namespace ArMap.App.Tests
             _layerGo = new GameObject("test labels");
             _layer = _layerGo.AddComponent<PlaceLabelLayer>();
             _layer.Configure(cam, Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"), null);
+            // These tests are about the always-on name plates; the label where you look has its own (GazeTests.cs).
+            _layer.SetMode(false, PlaceLabelLayer.OtherLabels.Plates);
         }
 
         [TearDown]

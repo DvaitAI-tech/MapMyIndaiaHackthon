@@ -12,6 +12,10 @@
 //                          rules); one left outside is put on a new spot inside, health kept.
 //   last monster killed -> the round is won: win panel with the time and the session's best, and
 //                          "Play again" (PlayAgain) starts a new round on the same map.
+//   MapPlaceChanged     -> the map of ANOTHER place replaced the one on the floor (place search).
+//                          Nothing carries over: every monster goes and the round ends, whatever
+//                          its phase (also a won one); the MapShown that follows starts a new round
+//                          on the new place. The session's best time and kill count stay.
 //   MapRemoved (Reset)  -> everything goes: monsters, bursts, HUD, win panel. No round.
 // The monsters are children of the map root, positioned in local metres, so the Zoom controls and
 // the AR anchor move and scale them automatically.
@@ -191,6 +195,7 @@ namespace ArMap.Game
                 _selectInput.Selected += OnSelected;
             placement.MapShown += OnMapShown;
             placement.MapRemoved += OnMapRemoved;
+            placement.MapPlaceChanged += OnMapPlaceChanged;
             if (hud != null) hud.HideAll();
             // Robust to ordering: if a map is already on the floor when we enable, start now. The
             // scene is not known then, so the monsters stand on free ground and taps are tested
@@ -206,6 +211,7 @@ namespace ArMap.Game
             {
                 placement.MapShown -= OnMapShown;
                 placement.MapRemoved -= OnMapRemoved;
+                placement.MapPlaceChanged -= OnMapPlaceChanged;
             }
             StopGame();
         }
@@ -295,6 +301,13 @@ namespace ArMap.Game
         }
 
         void OnMapRemoved() => StopGame();
+
+        // Always followed by MapShown for the new place, which finds no round and starts one.
+        void OnMapPlaceChanged()
+        {
+            Debug.Log("[ArMap] place changed, the round starts over");
+            StopGame();
+        }
 
         // The scene every brain works on. The road graph is built once here and shared.
         void SetScene(LocalScene scene)

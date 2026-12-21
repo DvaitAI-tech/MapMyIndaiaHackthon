@@ -4,6 +4,10 @@
 // the map root's scale. Talks to AR only through IArPlacement and to input only through
 // ISelectInput / IZoomInput.
 //
+// The centre is the start point until SetCentre is called (the place search): the new place is
+// loaded at the same anchor with the same radius and zoom, or by the next tap when nothing is on
+// the floor yet. The rules are MapCentreState.
+//
 // Places are a second, independent load: it starts once the model is shown, and its failure
 // never touches the model (the message is shown for a few seconds, then the status hides again).
 using System;
@@ -24,6 +28,7 @@ namespace ArMap.App
         public const string GenericLoadErrorText = "Could not load the map. Tap the floor to try again.";
         public const string GenericReloadErrorText = "Could not load that area.";
         public const string GenericPlacesErrorText = "Could not load place information.";
+        public const string NoDataText = "No 3D map data for this place. Search another one.";
 
         enum State { Searching, Ready, Loading, Placed }
 
@@ -40,9 +45,11 @@ namespace ArMap.App
         [SerializeField] PlaceLabelLayer placeLabels;
 
         [Header("What to show")]
-        [Tooltip("Step 1: fixed centre, MapmyIndia Head Office, Okhla Phase 3. Step 2 replaces it with GPS.")]
+        [Tooltip("Start centre: MapmyIndia Head Office, Okhla Phase 3. The place search (SetCentre) replaces it at run time; GPS will later.")]
         [SerializeField] double centreLatitude = 28.550716;
         [SerializeField] double centreLongitude = 77.268928;
+        [Tooltip("Name shown for the start centre.")]
+        [SerializeField] string centreName = "MapmyIndia HO, Okhla";
         [Tooltip("Starting real-world radius around the centre, metres. Snapped to the nearest area step.")]
         [SerializeField] float radiusMetres = MapViewMath.DefaultRadiusM;
         [Tooltip("Starting width of the model on the floor, metres. Scale = this / (2 x radius).")]
@@ -78,6 +85,7 @@ namespace ArMap.App
         // Radius of the scene whose meshes are currently built, 0 when none. The scale uses this
         // one, so the old model keeps its size while a new area is loading.
         float _shownRadius;
+        MapCentreState _centre;
 
         /// <summary>Raised when the selected radius or the model width changes.</summary>
         public event Action ViewChanged;
@@ -86,11 +94,21 @@ namespace ArMap.App
         /// area change (the meshes are rebuilt then). Carries the map-root transform (the same frame
         /// the place labels use) and the scene now built. Consumers (e.g. the game layer) should
         /// treat each call as "re-place against this map root"; it may fire several times for one
-        /// anchor as the area changes. The App assembly never depends on any consumer.</summary>
+        /// anchor as the area or the place changes (see MapPlaceChanged). The App assembly never depends on any consumer.</summary>
         public event Action<Transform, LocalScene> MapShown;
 
         /// <summary>Raised when the map is taken off the floor (reset or a failed first load).</summary>
         public event Action MapRemoved;
+
+        /// <summary>Raised when the selected centre or its name changes (SetCentre, or a failed
+        /// load that put the selection back on the map still shown). For the overlay.</summary>
+        public event Action CentreChanged;
+
+        /// <summary>Raised immediately BEFORE MapShown when the map about to be announced replaced
+        /// a map of ANOTHER place at the same anchor. MapShown alone means "same place, re-place
+        /// against the new meshes" (area change); this one means "nothing of the old place is valid
+        /// any more". Not raised on a first placement: MapRemoved has said that already.</summary>
+        public event Action MapPlaceChanged;
 
         /// <summary>The map-root transform: the local frame (x east, y up, z north; origin = centre)
         /// that children scale and rotate with. Null until the renderer is wired.</summary>
@@ -103,6 +121,22 @@ namespace ArMap.App
         public float ModelWidthMetres => modelWidthMetres;
         public bool CanShrinkArea => _radiusIndex > 0;
         public bool CanGrowArea => _radiusIndex < MapViewMath.RadiusStepsM.Length - 1;
+        /// <summary>Centre the next load uses (and, while a map is shown, the centre of that map).</summary>
+        public GeoPoint Centre => CentreState.Selected;
+        /// <summary>Display name of that centre. Never null or empty.</summary>
+        public string PlaceName => CentreState.SelectedName;
+        /// <summary>True when the built-in fake data is used instead of Mappls.</summary>
+        public bool UseFakeData => useFakeScene;
+
+        // Made on first use: other components may ask for the centre before our Awake has run.
+        MapCentreState CentreState
+        {
+            get
+            {
+                if (_centre == null) _centre = new MapCentreState(new GeoPoint(centreLatitude, centreLongitude), centreName);
+                return _centre;
+            }
+        }
 
         /// <summary>Wires the controller from code (scene builder, tests).</summary>
         public void Configure(MonoBehaviour placement, MonoBehaviour selectInput, MonoBehaviour zoomInput,
@@ -209,6 +243,19 @@ namespace ArMap.App
             ViewChanged?.Invoke();
         }
 
+        /// <summary>Changes the place the map shows. Radius and zoom are kept. With a map on the
+        /// floor (or on its way) the new place is loaded at the same anchor; MapPlaceChanged and
+        /// MapShown follow when it is there, and if it cannot be loaded the old map stays and the
+        /// centre goes back to it. Before placement the new centre is what the next tap loads.
+        /// The same point again only updates the name.</summary>
+        public void SetCentre(GeoPoint centre, string placeName)
+        {
+            if (!MapCentreState.IsValid(centre)) return;
+            bool moved = CentreState.Select(centre, placeName);
+            CentreChanged?.Invoke();
+            if (moved && _anchor != null) LoadAndShow();
+        }
+
         void SetRadiusIndex(int index)
         {
             if (index == _radiusIndex) return;
@@ -281,15 +328,23 @@ namespace ArMap.App
             var cts = new CancellationTokenSource();
             _loadCts = cts;
             float radius = radiusMetres;
+            GeoPoint centre = CentreState.Selected;
+            string placeName = CentreState.SelectedName;
             try
             {
                 float started = Time.realtimeSinceStartup;
-                LocalScene scene = await _source.LoadAsync(new GeoPoint(centreLatitude, centreLongitude), radius, cts.Token);
-                LogLoad(scene, Time.realtimeSinceStartup - started);
-                // Reset, another area change, disable or destroy while waiting: no longer wanted.
+                LocalScene scene = await _source.LoadAsync(centre, radius, cts.Token);
+                // Reset, another area or place change, disable or destroy while waiting: no longer wanted.
                 if (this == null || cts.IsCancellationRequested || _loadCts != cts) return;
+                // The Mappls source throws for a place without 3D data; this covers any other source.
+                if (!HasGeometry(scene))
+                {
+                    OnLoadFailed(NoDataText);
+                    return;
+                }
+                LogLoad(scene, Time.realtimeSinceStartup - started);
 
-                ShowMap(scene, radius);
+                ShowMap(scene, radius, centre, placeName);
                 _state = State.Placed;
                 if (status != null) status.Hide();
                 LoadPlaces(scene, radius);
@@ -301,28 +356,51 @@ namespace ArMap.App
             {
                 if (this == null || _loadCts != cts) return;
                 if (!(e is MapplsException)) Debug.LogException(e, this);
-                if (_shownRadius > 0f)
-                {
-                    // An area change failed: keep the map that is already on the floor.
-                    _radiusIndex = MapViewMath.NearestRadiusIndex(_shownRadius);
-                    radiusMetres = MapViewMath.RadiusStepsM[_radiusIndex];
-                    _state = State.Placed;
-                    if (status != null) status.ShowError(e is MapplsException ? e.Message : GenericReloadErrorText);
-                    ViewChanged?.Invoke();
-                }
-                else
-                {
-                    RemoveMap();
-                    _state = State.Ready;
-                    _placement.SetPlaneVisualsVisible(true);
-                    if (status != null) status.ShowError(e is MapplsException ? e.Message : GenericLoadErrorText);
-                }
+                else Debug.LogWarning("[ArMap] scene load failed: " + e.Message);
+                OnLoadFailed(e is MapplsException ? e.Message : null);
             }
             finally
             {
                 if (_loadCts == cts) _loadCts = null;
                 cts.Dispose();
             }
+        }
+
+        // message: what to tell the user, or null for the generic text.
+        void OnLoadFailed(string message)
+        {
+            if (_shownRadius > 0f)
+            {
+                // An area or place change failed: keep the map that is already on the floor, and
+                // put the radius and the centre back to what that map shows.
+                _radiusIndex = MapViewMath.NearestRadiusIndex(_shownRadius);
+                radiusMetres = MapViewMath.RadiusStepsM[_radiusIndex];
+                bool centreBack = CentreState.Revert();
+                _state = State.Placed;
+                ShowBriefError(message ?? GenericReloadErrorText);
+                ViewChanged?.Invoke();
+                if (centreBack) CentreChanged?.Invoke();
+            }
+            else
+            {
+                // Nothing on the floor. The selected centre stays, so another tap retries the same
+                // place; for a place without data the user searches another one.
+                RemoveMap();
+                _state = State.Ready;
+                if (_placement != null) _placement.SetPlaneVisualsVisible(true);
+                if (status != null) status.ShowError(message ?? GenericLoadErrorText);
+            }
+        }
+
+        /// <summary>False for a scene with nothing to draw (no layer has a triangle).</summary>
+        public static bool HasGeometry(LocalScene scene)
+        {
+            if (scene == null || scene.Layers == null) return false;
+            for (int i = 0; i < scene.Layers.Count; i++)
+            {
+                if (scene.Layers[i] != null && scene.Layers[i].TriangleCount > 0) return true;
+            }
+            return false;
         }
 
         // One line per load so a device log shows that the data path ran. Never includes the key.
@@ -358,7 +436,7 @@ namespace ArMap.App
                 // Heights come from the scene that is on the floor; the label layer itself never
                 // sees the model, only this list of numbers and the map root's transform.
                 float[] heights = SceneHeightLookup.HeightsFor(scene, places, placeHeightSearchMetres);
-                placeLabels.Show(sceneRenderer.transform, places, heights);
+                placeLabels.Show(sceneRenderer.transform, places, heights, radius);
             }
             catch (OperationCanceledException)
             {
@@ -401,9 +479,10 @@ namespace ArMap.App
         }
 
         // Meshes are rebuilt here and only here: on first placement and on an area change.
-        void ShowMap(LocalScene scene, float radius)
+        void ShowMap(LocalScene scene, float radius, GeoPoint centre, string placeName)
         {
             if (sceneRenderer == null || _anchor == null) return;
+            bool placeReplaced = CentreState.MarkShown(centre, placeName);
             // The labels belong to the scene being replaced; the new ones follow from LoadPlaces.
             if (placeLabels != null) placeLabels.Clear();
             Transform map = sceneRenderer.transform;
@@ -417,7 +496,8 @@ namespace ArMap.App
             ApplyScale();
             sceneRenderer.gameObject.SetActive(true);
             // The map root is fully set up (parented, scaled, active): let the game layer place its
-            // own children against it. Fired on first placement and on every area-change rebuild.
+            // own children against it. Fired on first placement and on every area or place change.
+            if (placeReplaced) MapPlaceChanged?.Invoke();
             MapShown?.Invoke(sceneRenderer.transform, scene);
         }
 
@@ -431,6 +511,7 @@ namespace ArMap.App
         void RemoveMap()
         {
             _shownRadius = 0f;
+            CentreState.MarkRemoved();
             MapRemoved?.Invoke();
             if (placeLabels != null) placeLabels.Clear();
             if (sceneRenderer != null)

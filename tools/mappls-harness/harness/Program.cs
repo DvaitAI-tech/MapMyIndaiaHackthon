@@ -6,6 +6,10 @@
 // --fail-roads    every road tile request fails: the scene must still load, with empty Roads.
 // --no-roads      no road source at all (times the scene alone).
 //
+// --search <text> runs the real place search (one request per text, may be repeated) and lists the
+//                 top 3 matches; --near lat,lng sets the bias point (default: the Okhla office).
+//                 With --search alone no point is needed.
+//
 // --places <max>  also runs the real place source (one nearby request per point) and checks every
 //                 place against the decoded scene: is its (X, Z) on a building footprint, and which.
 //
@@ -25,6 +29,7 @@ namespace ArMap.Mappls.Harness
         {
             string env = null, which = "mpk", bundle = null, dump = null; bool reuse = false, failRoads = false, noRoads = false; int places = 0; float margin = MapplsSceneSource.DefaultOverhangMarginM;
             var points = new List<string>();
+            var searches = new List<string>(); string near = "28.550716,77.268928";
             for (int i = 0; i < args.Length; i++)
             {
                 switch (args[i])
@@ -38,10 +43,12 @@ namespace ArMap.Mappls.Harness
                     case "--no-roads": noRoads = true; break;
                     case "--places": places = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                     case "--margin": margin = float.Parse(args[++i], CultureInfo.InvariantCulture); break;
+                    case "--search": searches.Add(args[++i]); break;
+                    case "--near": near = args[++i]; break;
                     default: points.Add(args[i]); break;
                 }
             }
-            if (env == null || points.Count == 0) { Console.Error.WriteLine("usage: --env <.env> [--key mpk|msk] [--bundle id] [--dump-dir dir] lat,lng,radius ..."); return 2; }
+            if (env == null || (points.Count == 0 && searches.Count == 0)) { Console.Error.WriteLine("usage: --env <.env> [--key mpk|msk] [--bundle id] [--dump-dir dir] lat,lng,radius ..."); return 2; }
 
             string name = which == "msk" ? "MAPPLS_SECRET_KEY" : "MAPPLS_PUBLISHABLE_KEY";
             string key = null;
@@ -49,6 +56,14 @@ namespace ArMap.Mappls.Harness
                 if (line.StartsWith(name + "=", StringComparison.Ordinal)) key = line.Substring(name.Length + 1).Trim();
             if (string.IsNullOrEmpty(key)) { Console.Error.WriteLine(name + " not found in .env"); return 2; }
             Console.WriteLine("key: " + name + " (" + key.Substring(0, 4) + "..., masked), bundle header: " + (bundle ?? "<not sent>"));
+
+            if (searches.Count > 0)
+            {
+                string[] n = near.Split(',');
+                using (var json = new HttpClientJsonFetcher(key, bundle))
+                    SearchCheck.Run(new MapplsPlaceSearch(json), searches, new GeoPoint(double.Parse(n[0], CultureInfo.InvariantCulture), double.Parse(n[1], CultureInfo.InvariantCulture)));
+                if (points.Count == 0) return 0;
+            }
 
             using (var fetcher = new HttpClientTileFetcher(key, bundle) { DumpDir = dump, ReuseDump = reuse, FailRoads = failRoads })
             {

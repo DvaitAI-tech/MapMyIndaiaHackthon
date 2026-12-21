@@ -18,7 +18,8 @@ namespace ArMap.App
         public const float DefaultRadiusM = 150f;
         public const float DefaultModelWidthM = 2f;
         public const float MinModelWidthM = 0.3f;
-        public const float MaxModelWidthM = 6f;
+        /// <summary>Raised from 6 m to 12 m on 2026-12-21: at 12 m a 50 m radius is drawn at about 1:8.</summary>
+        public const float MaxModelWidthM = 12f;
         /// <summary>One press of Zoom + multiplies the model width by this; Zoom − divides by it.</summary>
         public const float ZoomStepFactor = 1.25f;
 

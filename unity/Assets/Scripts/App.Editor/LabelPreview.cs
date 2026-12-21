@@ -27,6 +27,7 @@ namespace ArMap.App.Editor
             RenderOne("area150-model2", 150f, 2f, 1.3f, 1.3f);
             RenderOne("area500-model2", 500f, 2f, 1.3f, 1.3f);
             RenderOne("area50-model6-close", 50f, 6f, 1.2f, 1.0f);
+            RenderOne("area50-model12-close", 50f, 12f, 1.4f, 1.6f);
             RenderOne("area50-model2-topdown", 50f, 2f, 2.2f, 0.15f);
             EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
         }
@@ -59,7 +60,7 @@ namespace ArMap.App.Editor
             var labels = labelsGo.AddComponent<PlaceLabelLayer>();
             labels.Configure(cam, Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"),
                 AssetDatabase.LoadAssetAtPath<Material>("Assets/Materials/PlaceLabel.mat"));
-            labels.Show(mapGo.transform, places, SceneHeightLookup.HeightsFor(scene, places, 1.5f));
+            labels.Show(mapGo.transform, places, SceneHeightLookup.HeightsFor(scene, places, 1.5f), radius);
 
             var target = new RenderTexture(Width, Height, 24, RenderTextureFormat.ARGB32);
             cam.targetTexture = target;

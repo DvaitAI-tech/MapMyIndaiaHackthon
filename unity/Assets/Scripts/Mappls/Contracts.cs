@@ -125,6 +125,30 @@ namespace ArMap.Mappls
         Task<IReadOnlyList<PlaceInfo>> LoadNearbyAsync(GeoPoint centre, float radiusM, int maxCount, CancellationToken ct);
     }
 
+    /// <summary>One answer to a typed place search: enough to show in a list and to load the map there.</summary>
+    public sealed class PlaceMatch
+    {
+        /// <summary>Mappls id of the place, or null when the API gives none.</summary>
+        public string Id;
+        /// <summary>Display name. Never null or empty.</summary>
+        public string Name;
+        /// <summary>One-line address or locality, for telling same-named places apart. May be null.</summary>
+        public string Address;
+        /// <summary>Where to centre the map. Matches without a position are dropped.</summary>
+        public GeoPoint Position;
+    }
+
+    /// <summary>The AR side's only way to turn typed text into a place. Created by
+    /// MapplsServices.CreatePlaceSearch().</summary>
+    public interface IPlaceSearch
+    {
+        /// <summary>Places matching the text, best first, at most maxCount, biased towards `near`
+        /// (the centre of the map on screen). Safe to call from the main thread. Text that matches
+        /// nothing, or is shorter than 2 characters, gives an empty list, not an error.
+        /// Throws MapplsException with a user-presentable message on failure.</summary>
+        Task<IReadOnlyList<PlaceMatch>> SearchAsync(string query, GeoPoint near, int maxCount, CancellationToken ct);
+    }
+
     public class MapplsException : System.Exception
     {
         public MapplsException(string message, System.Exception inner = null) : base(message, inner) { }

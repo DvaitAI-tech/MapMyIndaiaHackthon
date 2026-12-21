@@ -34,9 +34,18 @@ Single-player first, tabletop scale: a monster hides among the miniature's build
 - M2 tap-to-kill (3 hits, CPU ray test against the scene triangles, respawn, kill counter): **killing the monster seen working on the phone by the user 2026-12-21** (blocked taps, respawn spot and far-zoom tapping were not reported).
 - M3 Reveal ability (HUD button, pink x-ray silhouette for 3 s via `ArMap/XRay`, ground ring, 10 s cooldown counted from the press; taps through buildings stay blocked): **seen working on the phone by the user 2026-12-21.** `ArMap/Flat` now writes a stencil value (0 map, 1 monster) that the silhouette reads.
 - M4 hide and run: the monster hides behind a building on the side away from the camera, flees on every hit and 1.2 s after a Reveal, strolls after 20 s undisturbed, walks the road graph (12 m/s fleeing) and burrows when no road is within 45 m. `LocalScene.Buildings` (per-`mid` boxes from the scene tile features) and `LocalScene.Roads` (centre-lines from the zoom-15 `base` vector tile, `GET /v1/tiles/base/15/{x}/{y}.mvt`; bridges and tunnels left out; any road error gives empty `Roads`) feed it. 191 EditMode tests pass, **seen working on the phone by the user 2026-12-21.** Okhla probe: 48 buildings / 41 road paths at 150 m, 315 / 360 at 500 m. Live base tiles answer `max-age=60` without the TileJSON `v` parameter. The scene header also has an undecoded `lines` block that looks like baked centre-lines.
-- M5 round: 3 monsters at once (different colours and sizes, own brains, shared road graph), HUD count and timer, win panel with time, session best and Play again, Reveal shows all live monsters, hit and kill bursts (`ArMap/Confetti`), haptics, generated sounds. Round rules are in the plain class `MonsterRound` (the state a server would own for a shared round). No lose condition. 239 EditMode tests pass, **not yet tested on the phone.**
+- M5 round: 3 monsters at once (different colours and sizes, own brains, shared road graph), HUD count and timer, win panel with time, session best and Play again, Reveal shows all live monsters, hit and kill bursts (`ArMap/Confetti`), haptics, generated sounds. Round rules are in the plain class `MonsterRound` (the state a server would own for a shared round). No lose condition. 239 EditMode tests pass, **seen working on the phone by the user 2026-12-21.**
 
 Remote: `origin` = `git@dvaitai:DvaitAI-tech/MapMyIndaiaHackthon.git` (SSH alias `dvaitai`; the user has several GitHub accounts).
+
+## App features added on the game branch (2026-12-21)
+
+Code and 305 EditMode tests done, **not yet tested on the phone.**
+
+- **Place search:** a field at the top; on submit it calls `IPlaceSearch` (`GET /v1/search/text?q=&near=&limit=`, works with the `mpk_` key, whole India, `near` only ranks; 60/min bucket shared with nearby and details, no `Cache-Control`). Picking a match calls `MapPlacementController.SetCentre`, which reloads the map at the same anchor, radius and zoom; `MapPlaceChanged` makes the game start a fresh round. A place with no 3D data keeps the old map and shows the error for 4 s. Search on submit only: per-keystroke suggestions do not fit the rate limit.
+- **Looking-at label:** `GazePicker` in `PlaceLabelLayer` picks the place nearest the screen-centre ray (distance to the ray, not to its ground hit; pick distance 0.12 × radius, with hysteresis) and shows one large label; other places show as dots (`otherLabels` switch). The Stage 2 place labels had been in every build since M1.
+- **Zoom:** maximum model width is now 12 m (was 6 m).
+- Scene tiles exist outside Okhla: India Gate, Mumbai Gateway of India and Bengaluru MG Road tiles all answered 200 and decode the same as the Python reference.
 
 ## Layout
 

@@ -40,6 +40,22 @@ namespace ArMap.Mappls
             return new MapplsPlaceSource(fetcher);
         }
 
+        /// <summary>Typed place search. Call once on the main thread and keep the result. Never
+        /// throws; problems surface as a MapplsException from SearchAsync.</summary>
+        public static IPlaceSearch CreatePlaceSearch()
+        {
+            IJsonFetcher fetcher;
+            try
+            {
+                fetcher = new UnityJsonFetcher(MapplsKeyStore.LoadPublishableKey(), Application.identifier);
+            }
+            catch (MapplsException e)
+            {
+                fetcher = new FailingJsonFetcher(e);
+            }
+            return new MapplsPlaceSearch(fetcher);
+        }
+
         sealed class FailingJsonFetcher : IJsonFetcher
         {
             readonly MapplsException _error;

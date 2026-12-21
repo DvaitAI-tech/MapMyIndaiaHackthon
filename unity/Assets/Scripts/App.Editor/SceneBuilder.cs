@@ -42,8 +42,8 @@ namespace ArMap.App.Editor
             CreateArSession();
             CreateXrOrigin(out ARPlaneManager planes, out ARRaycastManager raycasts, out ARAnchorManager anchors, out Camera camera);
             LocalSceneRenderer mapRenderer = CreateMapRoot();
-            PlaceLabelLayer labels = CreatePlaceLabels(camera);
             UiParts ui = CreateUi();
+            PlaceLabelLayer labels = CreatePlaceLabels(camera, ui.Reticle);
 
             var app = new GameObject("App");
             var placement = app.AddComponent<ArFoundationPlacement>();
@@ -60,6 +60,10 @@ namespace ArMap.App.Editor
             ui.Controls.Configure(controller, ui.Info, ui.AreaSmaller, ui.AreaLarger, ui.ZoomOut, ui.ZoomIn);
 
             CreateGame(controller, input, camera, ui);
+
+            // The search goes on top of everything made so far (the game's win panel included):
+            // its list may cover the middle of the screen and must take the taps there.
+            CreateSearch(controller, ui);
 
             EditorSceneManager.MarkSceneDirty(scene);
             if (!EditorSceneManager.SaveScene(scene, ScenePath))
@@ -218,17 +222,16 @@ namespace ArMap.App.Editor
         }
 
         // M5 overlay of the game, all saved inactive (the game shows it):
-        //   Round Panel  a third bar under the status and info bars: "Monsters left: 2 / 3   0:42".
-        //                Top bars end at 270 units; this one spans 284..360, far above the buttons
-        //                (bottom 344 units) and clear of the status text.
+        //   Round Panel  the last of the top bars (search, status, info, round; see the Top
+        //                constants): "Monsters left: 2 / 3   0:42". It ends 466 units below the top
+        //                of the safe area, far above the buttons (344 units from the bottom).
         //   Win Blocker  full screen, FIRST child of the canvas: it is drawn and hit-tested behind
         //                everything else, so Reset / Area / Zoom / Reveal still take their taps while
         //                every other touch lands on it and never reaches the game.
         //   Win Panel    a card in the middle of the safe area, last child (on top).
         static RoundHudView CreateRoundHud(GameObject gameGo, UiParts ui, out Button playAgain)
         {
-            const float roundTop = Margin + 150f + Gap + 76f + Gap;
-            GameObject roundPanel = CreateTopBar(ui.Root, "Round Panel", roundTop, 76f);
+            GameObject roundPanel = CreateTopBar(ui.Root, "Round Panel", RoundTop, RoundHeight);
             Text roundText = CreateLabel(roundPanel.transform, "Round Text", ui.Font, 38, new Color(1f, 0.9f, 0.35f), 16f);
             roundText.resizeTextForBestFit = true;
             roundText.resizeTextMinSize = 22;
@@ -307,7 +310,7 @@ namespace ArMap.App.Editor
 
         // The labels live beside the map root, not under it: they must not take the model's scale,
         // and they stay usable when the model is hidden or absent (life-size overlay).
-        static PlaceLabelLayer CreatePlaceLabels(Camera camera)
+        static PlaceLabelLayer CreatePlaceLabels(Camera camera, GameObject reticle)
         {
             // A material asset is what keeps the label shader in the player build.
             Material material = LoadOrCreateMaterial("PlaceLabel", LabelShaderName);
@@ -316,7 +319,7 @@ namespace ArMap.App.Editor
             var go = new GameObject("Place Labels");
             var labels = go.AddComponent<PlaceLabelLayer>();
             // Same built-in dynamic font as the overlay UI: nothing to import, it is in every build.
-            labels.Configure(camera, Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"), material);
+            labels.Configure(camera, Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"), material, reticle);
             return labels;
         }
 
@@ -344,9 +347,11 @@ namespace ArMap.App.Editor
             public MapControlsView Controls;
             public Text Info;
             public Button Reset, AreaSmaller, AreaLarger, ZoomOut, ZoomIn, Reveal;
-            // For the game's own overlay (CreateRoundHud).
+            // For the game's own overlay (CreateRoundHud) and the search (CreateSearch).
             public Transform Canvas, Root;
             public Font Font;
+            // The centre mark of the "label where you look"; shown by PlaceLabelLayer.
+            public GameObject Reticle;
         }
 
         // Canvas units: the scaler maps the screen width to 1080 units, so on a ~411 dp wide phone
@@ -355,6 +360,18 @@ namespace ArMap.App.Editor
         const float ButtonWidth = 236f;
         const float Margin = 30f;
         const float Gap = 14f;
+        // The top of the safe area, downwards, in canvas units from its top edge:
+        //    30..142  search bar (field + Search button); its result list opens over the bars below
+        //   156..286  status banner
+        //   300..376  info line
+        //   390..466  round HUD (game)
+        const float SearchTop = Margin, SearchHeight = 112f;
+        const float StatusTop = SearchTop + SearchHeight + Gap, StatusHeight = 130f;
+        const float InfoTop = StatusTop + StatusHeight + Gap, InfoHeight = 76f;
+        const float RoundTop = InfoTop + InfoHeight + Gap, RoundHeight = 76f;
+        const float SearchButtonWidth = 200f;
+        const int SearchRows = 6;
+        const float SearchRowHeight = 124f, SearchListPadding = 10f;
         static readonly Color PanelColor = new Color(0f, 0f, 0f, 0.62f);   // dark, readable over a bright camera feed
         static readonly Color ButtonColor = new Color(0.08f, 0.09f, 0.11f, 0.82f);
         static readonly Color RevealButtonColor = new Color(0.55f, 0.10f, 0.30f, 0.88f); // the silhouette's pink, darkened
@@ -389,21 +406,25 @@ namespace ArMap.App.Editor
             safeGo.AddComponent<SafeAreaFitter>();
             Transform root = safeGo.transform;
 
+            // Before the safe area in the hierarchy, so every bar and button draws over it. It marks
+            // the middle of the SCREEN (the gaze ray), not of the safe area.
+            ui.Reticle = CreateReticle(canvasGo.transform);
+            ui.Reticle.transform.SetAsFirstSibling();
+
             Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
             ui.Canvas = canvasGo.transform;
             ui.Root = root;
             ui.Font = font;
 
-            // Top: status banner, then the always-visible info line under it.
-            const float statusHeight = 150f, infoHeight = 76f;
-            GameObject statusPanel = CreateTopBar(root, "Status Panel", Margin, statusHeight);
+            // Top: (search bar, added by CreateSearch,) status banner, then the always-visible info line.
+            GameObject statusPanel = CreateTopBar(root, "Status Panel", StatusTop, StatusHeight);
             Text statusText = CreateLabel(statusPanel.transform, "Status Text", font, 44, Color.white, 24f);
             statusText.resizeTextForBestFit = true;
             statusText.resizeTextMinSize = 24;
             statusText.resizeTextMaxSize = 44;
             statusText.text = MapPlacementController.SearchingText;
 
-            GameObject infoPanel = CreateTopBar(root, "Info Panel", Margin + statusHeight + Gap, infoHeight);
+            GameObject infoPanel = CreateTopBar(root, "Info Panel", InfoTop, InfoHeight);
             ui.Info = CreateLabel(infoPanel.transform, "Info Text", font, 34, Color.white, 16f);
             ui.Info.resizeTextForBestFit = true;
             ui.Info.resizeTextMinSize = 22;
@@ -428,6 +449,200 @@ namespace ArMap.App.Editor
 
             ui.Controls = canvasGo.AddComponent<MapControlsView>();
             return ui;
+        }
+
+        // A plus sign in the middle of the screen, 56 units across, with a dark backing so it reads
+        // on a bright floor. Saved inactive; never a raycast target.
+        static GameObject CreateReticle(Transform canvas)
+        {
+            var go = new GameObject("Gaze Reticle", typeof(RectTransform));
+            go.transform.SetParent(canvas, false);
+            var rect = (RectTransform)go.transform;
+            rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0.5f, 0.5f);
+            rect.anchoredPosition = Vector2.zero;
+            rect.sizeDelta = new Vector2(56f, 56f);
+            AddReticleBar(go.transform, "Bar H", 56f, 6f);
+            AddReticleBar(go.transform, "Bar V", 6f, 56f);
+            go.SetActive(false);
+            return go;
+        }
+
+        static void AddReticleBar(Transform parent, string name, float width, float height)
+        {
+            var go = new GameObject(name, typeof(RectTransform));
+            go.transform.SetParent(parent, false);
+            var rect = (RectTransform)go.transform;
+            rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0.5f, 0.5f);
+            rect.sizeDelta = new Vector2(width, height);
+            var image = go.AddComponent<Image>();
+            image.color = new Color(1f, 1f, 1f, 0.75f);
+            image.raycastTarget = false;
+            var outline = go.AddComponent<Outline>();
+            outline.effectColor = new Color(0f, 0f, 0f, 0.6f);
+            outline.effectDistance = new Vector2(2f, -2f);
+        }
+
+        // The place search (PlaceSearchView):
+        //   Search Blocker  full screen, first child of the canvas like the win blocker: behind all
+        //                   other UI, on only while the field has focus or the list is open.
+        //   Search Bar      the first top bar: the text field and the Search button.
+        //   Search Results  a panel that opens under the bar, over the status / info / round bars:
+        //                   one message line or up to SearchRows rows (name + address).
+        // Bar and list are the LAST children of the safe area, so they draw and hit-test over the
+        // win panel. All of it is opaque to touches, and TouchGestureInput drops touches on UI.
+        static void CreateSearch(MapPlacementController controller, UiParts ui)
+        {
+            Font font = ui.Font;
+
+            var blockerGo = new GameObject("Search Blocker", typeof(RectTransform));
+            blockerGo.transform.SetParent(ui.Canvas, false);
+            blockerGo.transform.SetAsFirstSibling();
+            var blockerRect = (RectTransform)blockerGo.transform;
+            blockerRect.anchorMin = Vector2.zero;
+            blockerRect.anchorMax = Vector2.one;
+            blockerRect.offsetMin = Vector2.zero;
+            blockerRect.offsetMax = Vector2.zero;
+            var blockerImage = blockerGo.AddComponent<Image>();
+            blockerImage.color = new Color(0f, 0f, 0f, 0.25f);
+            blockerImage.raycastTarget = true;
+            var blocker = blockerGo.AddComponent<Button>();
+            blocker.targetGraphic = blockerImage;
+            blocker.transition = Selectable.Transition.None;
+            NoNavigation(blocker);
+            blockerGo.SetActive(false);
+
+            // The bar. Its own image takes touches, so the gap between field and button is not a hole.
+            GameObject bar = CreateTopBar(ui.Root, "Search Bar", SearchTop, SearchHeight);
+            bar.GetComponent<Image>().raycastTarget = true;
+
+            var fieldGo = new GameObject("Search Field", typeof(RectTransform));
+            fieldGo.transform.SetParent(bar.transform, false);
+            var fieldRect = (RectTransform)fieldGo.transform;
+            fieldRect.anchorMin = Vector2.zero;
+            fieldRect.anchorMax = Vector2.one;
+            fieldRect.offsetMin = new Vector2(8f, 8f);
+            fieldRect.offsetMax = new Vector2(-(SearchButtonWidth + Gap + 8f), -8f);
+            var fieldImage = fieldGo.AddComponent<Image>();
+            fieldImage.color = new Color(0.16f, 0.18f, 0.22f, 0.95f);
+            var field = fieldGo.AddComponent<InputField>();
+            field.targetGraphic = fieldImage;
+            NoNavigation(field);
+
+            Text typed = CreateLabel(fieldGo.transform, "Text", font, 40, Color.white, 20f);
+            typed.alignment = TextAnchor.MiddleLeft;
+            typed.supportRichText = false; // what the user types is text, not markup
+            typed.text = string.Empty;
+            Text placeholder = CreateLabel(fieldGo.transform, "Placeholder", font, 34, new Color(0.8f, 0.84f, 0.9f, 0.8f), 20f);
+            placeholder.alignment = TextAnchor.MiddleLeft;
+            placeholder.fontStyle = FontStyle.Italic;
+            placeholder.horizontalOverflow = HorizontalWrapMode.Overflow;
+            placeholder.resizeTextForBestFit = true;
+            placeholder.resizeTextMinSize = 22;
+            placeholder.resizeTextMaxSize = 34;
+            placeholder.text = PlaceSearchView.PlaceholderPrefix + controller.PlaceName;
+
+            field.textComponent = typed;
+            field.placeholder = placeholder;
+            field.lineType = InputField.LineType.SingleLine;   // the keyboard's action key submits
+            field.contentType = InputField.ContentType.Standard;
+            field.characterLimit = 60;
+            field.customCaretColor = true;
+            field.caretColor = Color.white;
+            field.selectionColor = new Color(0.35f, 0.55f, 0.95f, 0.6f);
+
+            var searchGo = new GameObject("Search Button", typeof(RectTransform));
+            searchGo.transform.SetParent(bar.transform, false);
+            var searchRect = (RectTransform)searchGo.transform;
+            searchRect.anchorMin = new Vector2(1f, 0f);
+            searchRect.anchorMax = new Vector2(1f, 1f);
+            searchRect.pivot = new Vector2(1f, 0.5f);
+            searchRect.offsetMin = new Vector2(-(SearchButtonWidth + 8f), 8f);
+            searchRect.offsetMax = new Vector2(-8f, -8f);
+            var searchImage = searchGo.AddComponent<Image>();
+            searchImage.color = new Color(0.13f, 0.36f, 0.72f, 0.96f);
+            var search = searchGo.AddComponent<Button>();
+            search.targetGraphic = searchImage;
+            NoNavigation(search);
+            CreateLabel(searchGo.transform, "Label", font, 40, Color.white, 4f).text = "Search";
+
+            // The list. Rows and the message line share slots counted from the top; the view sets
+            // the panel's height to the slots in use.
+            var listGo = new GameObject("Search Results", typeof(RectTransform));
+            listGo.transform.SetParent(ui.Root, false);
+            var listRect = (RectTransform)listGo.transform;
+            listRect.anchorMin = new Vector2(0f, 1f);
+            listRect.anchorMax = new Vector2(1f, 1f);
+            listRect.pivot = new Vector2(0.5f, 1f);
+            listRect.anchoredPosition = new Vector2(0f, -(SearchTop + SearchHeight + 6f));
+            listRect.sizeDelta = new Vector2(-2f * Margin, 2f * SearchListPadding + SearchRowHeight);
+            var listImage = listGo.AddComponent<Image>();
+            listImage.color = new Color(0.05f, 0.06f, 0.08f, 0.96f);
+            listImage.raycastTarget = true;
+
+            Text message = CreateLabel(listGo.transform, "Message", font, 38, Color.white, 20f);
+            SetRowSlot((RectTransform)message.transform, 0);
+            message.resizeTextForBestFit = true;
+            message.resizeTextMinSize = 24;
+            message.resizeTextMaxSize = 38;
+            message.text = PlaceSearchModel.BusyText;
+
+            var rows = new Button[SearchRows];
+            var names = new Text[SearchRows];
+            var addresses = new Text[SearchRows];
+            for (int i = 0; i < SearchRows; i++)
+            {
+                var rowGo = new GameObject("Result " + (i + 1), typeof(RectTransform));
+                rowGo.transform.SetParent(listGo.transform, false);
+                SetRowSlot((RectTransform)rowGo.transform, i);
+                var rowImage = rowGo.AddComponent<Image>();
+                rowImage.color = new Color(0.14f, 0.16f, 0.2f, 0.95f);
+                rows[i] = rowGo.AddComponent<Button>();
+                rows[i].targetGraphic = rowImage;
+                ColorBlock colors = rows[i].colors;
+                colors.pressedColor = new Color(0.55f, 0.75f, 1f, 1f);
+                rows[i].colors = colors;
+                NoNavigation(rows[i]);
+
+                names[i] = CreateLabel(rowGo.transform, "Name", font, 38, Color.white, 18f);
+                SetBand(names[i], 0.44f, 1f);
+                names[i].alignment = TextAnchor.MiddleLeft;
+                names[i].fontStyle = FontStyle.Bold;
+                names[i].horizontalOverflow = HorizontalWrapMode.Wrap;
+                names[i].supportRichText = false; // place names are data, not markup
+                names[i].resizeTextForBestFit = true;
+                names[i].resizeTextMinSize = 26;
+                names[i].resizeTextMaxSize = 38;
+
+                addresses[i] = CreateLabel(rowGo.transform, "Address", font, 28, new Color(0.74f, 0.86f, 1f, 1f), 18f);
+                SetBand(addresses[i], 0f, 0.46f);
+                addresses[i].alignment = TextAnchor.MiddleLeft;
+                addresses[i].supportRichText = false;
+                rowGo.SetActive(false);
+            }
+            listGo.SetActive(false);
+
+            bar.transform.SetAsLastSibling();
+            listGo.transform.SetAsLastSibling();
+
+            var view = ui.Canvas.gameObject.AddComponent<PlaceSearchView>();
+            view.Configure(controller, field, placeholder, search, blocker, listRect, message, rows, names, addresses);
+        }
+
+        // Slot `index` of the result list, counted from the top, inset from the panel's edges.
+        static void SetRowSlot(RectTransform rect, int index)
+        {
+            rect.anchorMin = new Vector2(0f, 1f);
+            rect.anchorMax = new Vector2(1f, 1f);
+            rect.pivot = new Vector2(0.5f, 1f);
+            rect.anchoredPosition = new Vector2(0f, -(SearchListPadding + index * SearchRowHeight + 3f));
+            rect.sizeDelta = new Vector2(-2f * SearchListPadding, SearchRowHeight - 6f);
+        }
+
+        static void NoNavigation(Selectable selectable)
+        {
+            Navigation navigation = selectable.navigation;
+            navigation.mode = Navigation.Mode.None;
+            selectable.navigation = navigation;
         }
 
         // A dark bar across the top, inset by the margin, `top` units below the safe-area top.
