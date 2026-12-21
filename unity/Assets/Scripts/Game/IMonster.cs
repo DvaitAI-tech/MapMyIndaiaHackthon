@@ -14,7 +14,7 @@ namespace ArMap.Game
         Vector3 LocalPosition { get; }
 
         /// <summary>Target bound for aiming, in map-root local metres: an upright capsule standing on
-        /// <see cref="LocalPosition"/>, this tall.</summary>
+        /// <see cref="LocalPosition"/>, this tall. Shrinks while the monster is burrowed.</summary>
         float HeightMetres { get; }
 
         /// <summary>Radius of the target capsule, in map-root local metres.</summary>
@@ -47,6 +47,20 @@ namespace ArMap.Game
         /// can reach it. Turning it on for a dead monster is ignored; the silhouette of a monster
         /// that dies goes away with the monster.</summary>
         void SetRevealed(bool revealed);
+
+        /// <summary>M4: puts the monster on a point of the map-root local frame, facing
+        /// <paramref name="headingDegrees"/> (yaw about local y: 0 = north / +z, 90 = east / +x).
+        /// Where it goes is decided outside the monster (a local brain now, a server later); the
+        /// monster only shows it. <see cref="LocalPosition"/> reads back the same point.</summary>
+        void MoveTo(Vector3 localPosition, float headingDegrees);
+
+        /// <summary>M4: how much of the monster is above ground, 1 = standing, 0 = fully burrowed.
+        /// The target bound shrinks with it: <see cref="HeightMetres"/> is scaled by this value, so
+        /// a burrowed monster cannot be hit.</summary>
+        float Emerged { get; }
+
+        /// <summary>Sets <see cref="Emerged"/> (clamped to 0..1).</summary>
+        void SetEmerged(float fraction);
 
         /// <summary>Raised after every hit that took health away, the killing one included.</summary>
         event Action<IMonster> Damaged;

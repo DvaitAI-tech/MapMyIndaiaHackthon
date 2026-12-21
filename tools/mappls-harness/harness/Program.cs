@@ -1,7 +1,10 @@
 // Verification harness: runs the real data layer (cache + decoder + builder) against the live API
 // and prints numbers in the same shape as tools/scene_ground_truth.py so the two can be diffed.
 //
-//   mappls-harness --env <path to .env> [--key mpk|msk] [--bundle <id>] [--dump-dir <dir>] [--reuse-dump] [--margin <m>] [--places <max>] lat,lng,radius [...]
+//   mappls-harness --env <path to .env> [--key mpk|msk] [--bundle <id>] [--dump-dir <dir>] [--reuse-dump] [--margin <m>] [--places <max>] [--fail-roads] [--no-roads] lat,lng,radius [...]
+//
+// --fail-roads    every road tile request fails: the scene must still load, with empty Roads.
+// --no-roads      no road source at all (times the scene alone).
 //
 // --places <max>  also runs the real place source (one nearby request per point) and checks every
 //                 place against the decoded scene: is its (X, Z) on a building footprint, and which.
@@ -20,7 +23,7 @@ namespace ArMap.Mappls.Harness
     {
         static int Main(string[] args)
         {
-            string env = null, which = "mpk", bundle = null, dump = null; bool reuse = false; int places = 0; float margin = MapplsSceneSource.DefaultOverhangMarginM;
+            string env = null, which = "mpk", bundle = null, dump = null; bool reuse = false, failRoads = false, noRoads = false; int places = 0; float margin = MapplsSceneSource.DefaultOverhangMarginM;
             var points = new List<string>();
             for (int i = 0; i < args.Length; i++)
             {
@@ -31,6 +34,8 @@ namespace ArMap.Mappls.Harness
                     case "--bundle": bundle = args[++i]; break;
                     case "--dump-dir": dump = args[++i]; break;
                     case "--reuse-dump": reuse = true; break;
+                    case "--fail-roads": failRoads = true; break;
+                    case "--no-roads": noRoads = true; break;
                     case "--places": places = int.Parse(args[++i], CultureInfo.InvariantCulture); break;
                     case "--margin": margin = float.Parse(args[++i], CultureInfo.InvariantCulture); break;
                     default: points.Add(args[i]); break;
@@ -45,11 +50,14 @@ namespace ArMap.Mappls.Harness
             if (string.IsNullOrEmpty(key)) { Console.Error.WriteLine(name + " not found in .env"); return 2; }
             Console.WriteLine("key: " + name + " (" + key.Substring(0, 4) + "..., masked), bundle header: " + (bundle ?? "<not sent>"));
 
-            using (var fetcher = new HttpClientTileFetcher(key, bundle) { DumpDir = dump, ReuseDump = reuse })
+            using (var fetcher = new HttpClientTileFetcher(key, bundle) { DumpDir = dump, ReuseDump = reuse, FailRoads = failRoads })
             {
-                // withFeatures only so the harness can check building heights; the app does not need them.
+                // withFeatures as in the app (MapplsSceneSource(ITileFetcher)): Buildings and road widths need them.
                 var cache = new SceneTileCache(fetcher, null, 6, true);
-                var source = new MapplsSceneSource(cache, margin);
+                var source = noRoads
+                    ? new MapplsSceneSource(new SceneTileCache(new SceneOnly(fetcher), null, 6, true), margin)
+                    : new MapplsSceneSource(cache, margin);
+                if (noRoads) cache = source.Cache;
                 Console.WriteLine("overhang margin " + margin + " m");
                 foreach (string point in points)
                 {
@@ -65,16 +73,24 @@ namespace ArMap.Mappls.Harness
                         LocalScene scene = source.LoadAsync(new GeoPoint(lat, lng), radius, CancellationToken.None).GetAwaiter().GetResult();
                         watch.Stop();
                         Report(scene);
+                        M4Check.Run(scene);
+                        if (source.RoadCache != null) Console.WriteLine("roads problem: " + (source.LastRoadsProblem ?? "none"));
                         Console.WriteLine("requests sent: " + (cache.RequestCount - before) + ", wall time " + watch.ElapsedMilliseconds + " ms");
 
                         int beforeSecond = cache.RequestCount;
                         watch.Restart();
                         source.LoadAsync(new GeoPoint(lat, lng), radius, CancellationToken.None).GetAwaiter().GetResult();
                         Console.WriteLine("second load of the same point: requests sent " + (cache.RequestCount - beforeSecond) + ", decode+crop " + watch.ElapsedMilliseconds + " ms");
+                        // Steady state, tiles cached: decode + crop + buildings + roads.
+                        const int rounds = 30;
+                        watch.Restart();
+                        for (int n = 0; n < rounds; n++) source.LoadAsync(new GeoPoint(lat, lng), radius, CancellationToken.None).GetAwaiter().GetResult();
+                        Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "TIMING mean of {0} cached loads: {1:F2} ms", rounds, watch.Elapsed.TotalMilliseconds / rounds));
 
                         TileMath.TileFraction(lat, lng, TileMath.SceneZoom, out double fx, out double fy);
                         SceneTile centreTile = cache.GetAsync((int)Math.Floor(fx), (int)Math.Floor(fy), CancellationToken.None).GetAwaiter().GetResult();
                         if (centreTile != null) CheckFeatureHeights(centreTile);
+                        if (dump != null) TimeParse(dump, (int)Math.Floor(fx), (int)Math.Floor(fy));
                         if (places > 0)
                             using (var json = new HttpClientJsonFetcher(key, bundle))
                                 PlacesCheck.Run(new MapplsPlaceSource(json), new GeoPoint(lat, lng), radius, places, scene, centreTile, fx - Math.Floor(fx), fy - Math.Floor(fy));
@@ -88,6 +104,33 @@ namespace ArMap.Mappls.Harness
                 Console.WriteLine("tiles loaded this session: " + cache.RequestCount + ", live HTTP requests: " + fetcher.LiveRequests);
             }
             return 0;
+        }
+
+        /// <summary>Hides the road half of the transport.</summary>
+        sealed class SceneOnly : ITileFetcher
+        {
+            readonly ITileFetcher _inner;
+            public SceneOnly(ITileFetcher inner) { _inner = inner; }
+            public System.Threading.Tasks.Task<TileFetchResult> GetSceneTileAsync(int x, int y, CancellationToken ct) { return _inner.GetSceneTileAsync(x, y, ct); }
+        }
+
+        // What parsing the per-feature data costs once per downloaded tile.
+        static void TimeParse(string dump, int x, int y)
+        {
+            string file = Path.Combine(dump, "14_" + x + "_" + y + ".mst");
+            if (!File.Exists(file)) return;
+            byte[] data = File.ReadAllBytes(file);
+            double[] ms = new double[2];
+            for (int round = 0; round < 6; round++)
+            {
+                for (int with = 0; with < 2; with++)
+                {
+                    Stopwatch watch = Stopwatch.StartNew();
+                    Mst1Parser.Parse(data, with == 1);
+                    if (round > 0) ms[with] += watch.Elapsed.TotalMilliseconds / 5;
+                }
+            }
+            Console.WriteLine(string.Format(CultureInfo.InvariantCulture, "TIMING header parse of the centre tile: {0:F1} ms without features, {1:F1} ms with features", ms[0], ms[1]));
         }
 
         static void Report(LocalScene scene)

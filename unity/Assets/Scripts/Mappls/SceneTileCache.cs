@@ -1,4 +1,4 @@
-// In-session, in-memory tile cache. Nothing is written to disk.
+// In-session, in-memory tile caches. Nothing is written to disk.
 // A tile is held for exactly its Cache-Control max-age and is never requested again while held;
 // concurrent requests for the same tile share one download. Pure .NET, no UnityEngine.
 using System;
@@ -9,30 +9,40 @@ using System.Threading.Tasks;
 
 namespace ArMap.Mappls
 {
-    public sealed class SceneTileCache
+    /// <summary>The cache rules, for any parsed tile type. Thread-safe.</summary>
+    public sealed class ExpiringTileCache<T> where T : class
     {
+        /// <summary>What one download gives: the parsed tile (null = the server has nothing there)
+        /// and how long it may be kept.</summary>
+        public readonly struct Loaded
+        {
+            public readonly T Value;
+            public readonly double MaxAgeSeconds;
+            public Loaded(T value, double maxAgeSeconds) { Value = value; MaxAgeSeconds = maxAgeSeconds; }
+        }
+
+        public delegate Task<Loaded> Loader(int x, int y, CancellationToken ct);
+
         sealed class Entry
         {
-            public Task<SceneTile> Task;
+            public Task<T> Task;
             public double ExpiresAt = double.PositiveInfinity; // set when the download completes
             public double LastUsed;
         }
 
-        readonly ITileFetcher _fetcher;
+        readonly Loader _loader;
         readonly Func<double> _clockSeconds;
         readonly int _capacity;
-        readonly bool _withFeatures;
         readonly object _gate = new object();
         readonly Dictionary<long, Entry> _entries = new Dictionary<long, Entry>();
         readonly List<long> _scratchKeys = new List<long>();
         int _requestCount;
 
         /// <param name="clockSeconds">Monotonic clock, injectable for tests.</param>
-        /// <param name="capacity">Most tiles held at once (a zoom-14 tile is about 4 MB decompressed).</param>
-        /// <param name="withFeatures">Also parse per-building feature ranges (verification tools only).</param>
-        public SceneTileCache(ITileFetcher fetcher, Func<double> clockSeconds = null, int capacity = 6, bool withFeatures = false)
+        /// <param name="capacity">Most tiles held at once.</param>
+        public ExpiringTileCache(Loader loader, Func<double> clockSeconds, int capacity)
         {
-            _fetcher = fetcher ?? throw new ArgumentNullException(nameof(fetcher));
+            _loader = loader ?? throw new ArgumentNullException(nameof(loader));
             if (clockSeconds == null)
             {
                 Stopwatch watch = Stopwatch.StartNew();
@@ -40,14 +50,12 @@ namespace ArMap.Mappls
             }
             _clockSeconds = clockSeconds;
             _capacity = Math.Max(1, capacity);
-            _withFeatures = withFeatures;
         }
 
-        /// <summary>Network requests actually sent (for tests and rate-limit accounting).</summary>
+        /// <summary>Downloads actually started (for tests and rate-limit accounting).</summary>
         public int RequestCount { get { return Volatile.Read(ref _requestCount); } }
 
-        /// <summary>The parsed tile, or null when the server has no scene data there (204).</summary>
-        public async Task<SceneTile> GetAsync(int x, int y, CancellationToken ct)
+        public async Task<T> GetAsync(int x, int y, CancellationToken ct)
         {
             long key = ((long)x << 32) | (uint)y;
             for (int attempt = 0; ; attempt++)
@@ -83,32 +91,24 @@ namespace ArMap.Mappls
             lock (_gate) DropExpired(_clockSeconds());
         }
 
-        async Task<SceneTile> DownloadAsync(int x, int y, long key, Entry entry, CancellationToken ct)
+        async Task<T> DownloadAsync(int x, int y, long key, Entry entry, CancellationToken ct)
         {
             // Leave the lock (and the caller's thread) before doing any work.
             await Task.Yield();
             try
             {
                 Interlocked.Increment(ref _requestCount);
-                TileFetchResult result = await _fetcher.GetSceneTileAsync(x, y, ct).ConfigureAwait(false);
-                SceneTile tile = null;
-                if (result.Body != null)
-                {
-                    byte[] body = result.Body;
-                    bool withFeatures = _withFeatures;
-                    // The header is several hundred KB of JSON: parse it off the calling thread.
-                    tile = await Task.Run(() => Mst1Parser.Parse(MapplsHttp.GunzipIfNeeded(body), withFeatures), ct).ConfigureAwait(false);
-                }
+                Loaded loaded = await _loader(x, y, ct).ConfigureAwait(false);
                 lock (_gate)
                 {
-                    if (result.MaxAgeSeconds > 0)
+                    if (loaded.MaxAgeSeconds > 0)
                     {
-                        entry.ExpiresAt = _clockSeconds() + result.MaxAgeSeconds;
+                        entry.ExpiresAt = _clockSeconds() + loaded.MaxAgeSeconds;
                         EnforceCapacity();
                     }
                     else Remove(key, entry); // not cacheable: only callers already waiting get it
                 }
-                return tile;
+                return loaded.Value;
             }
             catch
             {
@@ -146,6 +146,82 @@ namespace ArMap.Mappls
                 if (!found) return;
                 _entries.Remove(oldestKey);
             }
+        }
+    }
+
+    /// <summary>Zoom-14 scene tiles (MST1), parsed.</summary>
+    public sealed class SceneTileCache
+    {
+        readonly ITileFetcher _fetcher;
+        readonly bool _withFeatures;
+        readonly ExpiringTileCache<SceneTile> _cache;
+
+        /// <param name="clockSeconds">Monotonic clock, injectable for tests.</param>
+        /// <param name="capacity">Most tiles held at once (a zoom-14 tile is about 4 MB decompressed).</param>
+        /// <param name="withFeatures">Also parse the per-feature index ranges. Needed for
+        /// LocalScene.Buildings and for road widths; without it both stay empty/unknown.</param>
+        public SceneTileCache(ITileFetcher fetcher, Func<double> clockSeconds = null, int capacity = 6, bool withFeatures = false)
+        {
+            _fetcher = fetcher ?? throw new ArgumentNullException(nameof(fetcher));
+            _withFeatures = withFeatures;
+            _cache = new ExpiringTileCache<SceneTile>(LoadAsync, clockSeconds, capacity);
+        }
+
+        /// <summary>The transport, so a scene source can see what else it offers (road tiles).</summary>
+        public ITileFetcher Fetcher { get { return _fetcher; } }
+
+        /// <summary>Network requests actually sent (for tests and rate-limit accounting).</summary>
+        public int RequestCount { get { return _cache.RequestCount; } }
+
+        /// <summary>The parsed tile, or null when the server has no scene data there (204).</summary>
+        public Task<SceneTile> GetAsync(int x, int y, CancellationToken ct) { return _cache.GetAsync(x, y, ct); }
+
+        /// <summary>Drops everything whose cache lifetime has run out.</summary>
+        public void Purge() { _cache.Purge(); }
+
+        async Task<ExpiringTileCache<SceneTile>.Loaded> LoadAsync(int x, int y, CancellationToken ct)
+        {
+            TileFetchResult result = await _fetcher.GetSceneTileAsync(x, y, ct).ConfigureAwait(false);
+            SceneTile tile = null;
+            if (result.Body != null)
+            {
+                byte[] body = result.Body;
+                bool withFeatures = _withFeatures;
+                // The header is several hundred KB of JSON: parse it off the calling thread.
+                tile = await Task.Run(() => Mst1Parser.Parse(MapplsHttp.GunzipIfNeeded(body), withFeatures), ct).ConfigureAwait(false);
+            }
+            return new ExpiringTileCache<SceneTile>.Loaded(tile, result.MaxAgeSeconds);
+        }
+    }
+
+    /// <summary>Zoom-15 road tiles (the `road` layer of the base vector tileset), parsed.</summary>
+    public sealed class RoadTileCache
+    {
+        readonly IBaseTileFetcher _fetcher;
+        readonly ExpiringTileCache<RoadTile> _cache;
+
+        /// <param name="capacity">A parsed road tile is a few tens of KB.</param>
+        public RoadTileCache(IBaseTileFetcher fetcher, Func<double> clockSeconds = null, int capacity = 12)
+        {
+            _fetcher = fetcher ?? throw new ArgumentNullException(nameof(fetcher));
+            _cache = new ExpiringTileCache<RoadTile>(LoadAsync, clockSeconds, capacity);
+        }
+
+        public int RequestCount { get { return _cache.RequestCount; } }
+
+        /// <summary>The parsed tile, or null when the server has no data there (204).</summary>
+        public Task<RoadTile> GetAsync(int x, int y, CancellationToken ct) { return _cache.GetAsync(x, y, ct); }
+
+        async Task<ExpiringTileCache<RoadTile>.Loaded> LoadAsync(int x, int y, CancellationToken ct)
+        {
+            TileFetchResult result = await _fetcher.GetBaseTileAsync(RoadTile.Zoom, x, y, ct).ConfigureAwait(false);
+            RoadTile tile = null;
+            if (result.Body != null)
+            {
+                byte[] body = result.Body;
+                tile = await Task.Run(() => VectorTileReader.ReadRoads(MapplsHttp.GunzipIfNeeded(body)), ct).ConfigureAwait(false);
+            }
+            return new ExpiringTileCache<RoadTile>.Loaded(tile, result.MaxAgeSeconds);
         }
     }
 }

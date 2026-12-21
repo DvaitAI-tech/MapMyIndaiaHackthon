@@ -16,6 +16,12 @@
 // Taps arrive through ISelectInput, which already drops taps that start on UI. The placement
 // controller listens to the same event but only acts on it before a map is placed, so a game tap
 // can never re-place the map.
+//
+// M4, hide and run: MonsterBrain decides where the monster stands (behind a building, on the side
+// away from the camera), when it runs (a hit, a Reveal) and how (along the roads, or a burrow when
+// there are none). This class gives the brain the frame time, the camera position in the map-root
+// local frame and the events, and copies the brain's pose to the IMonster every frame. Scenes
+// without Buildings and Roads still work: free ground points and burrows.
 using ArMap.App;
 using ArMap.Mappls;
 using UnityEngine;
@@ -62,7 +68,12 @@ namespace ArMap.Game
         [Tooltip("The next monster stands at least this far (local metres) from where the last one died.")]
         [SerializeField, Min(0f)] float minRespawnDistanceMetres = 25f;
 
+        [Header("Hide and run (M4)")]
+        [SerializeField] MonsterBrainSettings brain = new MonsterBrainSettings();
+
         ISelectInput _selectInput;
+        MonsterBrain _brain;
+        bool _wasRevealed;
         MonsterController _monster;
         LocalScene _scene;
         readonly System.Random _random = new System.Random();
@@ -81,6 +92,9 @@ namespace ArMap.Game
 
         /// <summary>Monsters killed since the app started.</summary>
         public int Kills => _kills;
+
+        /// <summary>What the live monster is doing (hiding, fleeing, patrolling). Read-only use.</summary>
+        public MonsterBrain Brain => _brain;
 
         public static string DefeatedText(int kills) => "Monster defeated! Kills: " + kills;
 
@@ -105,6 +119,7 @@ namespace ArMap.Game
                 Debug.LogError("MonsterGameController: no MapPlacementController wired.", this);
                 return;
             }
+            if (_brain == null) _brain = new MonsterBrain(brain, _random);
             _selectInput = selectInputProvider as ISelectInput;
             if (_selectInput == null)
                 Debug.LogError("MonsterGameController: selectInputProvider must implement ISelectInput; the monster cannot be hit.", this);
@@ -115,7 +130,11 @@ namespace ArMap.Game
             // Robust to ordering: if a map is already on the floor when we enable, spawn now. The
             // scene is not known then, so taps are tested against the monster alone until the next
             // MapShown.
-            if (placement.IsPlaced && placement.MapRoot != null) SpawnFirst(placement.MapRoot);
+            if (placement.IsPlaced && placement.MapRoot != null)
+            {
+                _brain.SetScene(null, placement.RadiusMetres);
+                SpawnFirst(placement.MapRoot);
+            }
         }
 
         void OnDisable()
@@ -132,16 +151,50 @@ namespace ArMap.Game
 
         void Update()
         {
+            TickMonster(Time.deltaTime);
             if (_respawnAt < 0f || Time.time < _respawnAt) return;
             _respawnAt = -1f;
             HideOwnMessage();
             Transform mapRoot = placement != null ? placement.MapRoot : null;
             if (mapRoot == null || !mapRoot.gameObject.activeInHierarchy) return;
 
-            float radius = _scene != null ? _scene.RadiusM : placement.RadiusMetres;
-            Vector2 point = SpawnPointPicker.Pick(_scene != null ? _scene.Layers : null, radius, _lastPoint,
-                minRespawnDistanceMetres, heightMetres * 0.3f, _random);
-            Spawn(mapRoot, point);
+            Spawn(mapRoot, _lastPoint, minRespawnDistanceMetres, null);
+        }
+
+        // Runs the brain and shows its result. No allocation: the brain works on value types and
+        // only searches (spot, route) when a move starts.
+        void TickMonster(float deltaTime)
+        {
+            if (_monster == null || !_monster.IsAlive || _brain == null) return;
+            IMonster monster = _monster;
+            Transform mapRoot = monster.Transform.parent;
+            if (mapRoot == null) return;
+
+            // Reveal used on it: seen through IMonster, so the game needs no link to the ability.
+            bool revealed = monster.IsRevealed;
+            if (revealed && !_wasRevealed) _brain.NotifyRevealed();
+            _wasRevealed = revealed;
+
+            _brain.Tick(deltaTime, ViewerOnMap(mapRoot));
+            ApplyPose(monster);
+        }
+
+        void ApplyPose(IMonster monster)
+        {
+            Vector2 p = _brain.Position;
+            monster.MoveTo(new Vector3(p.x, 0f, p.y), _brain.HeadingDegrees);
+            monster.SetEmerged(_brain.Emerged);
+        }
+
+        // The camera in the map-root local frame, on the ground plane (x east, y = z north); null
+        // when there is no camera. The map root's inverse transform is the one conversion, as for
+        // the select ray (MonsterHitTest.ToMapLocal).
+        Vector2? ViewerOnMap(Transform mapRoot)
+        {
+            if (viewCamera == null) viewCamera = Camera.main;
+            if (viewCamera == null || mapRoot == null) return null;
+            Vector3 local = mapRoot.InverseTransformPoint(viewCamera.transform.position);
+            return new Vector2(local.x, local.z);
         }
 
         // ---- Map lifecycle -------------------------------------------------------------------
@@ -154,12 +207,20 @@ namespace ArMap.Game
                 StopGame();
                 return;
             }
+            _brain.SetScene(scene, placement.RadiusMetres);
             // Between a kill and the respawn: the timer carries on and will use the new scene.
             if (_respawnAt >= 0f) return;
 
             if (_monster != null && _monster.IsAlive && _monster.transform.parent == mapRoot
                 && scene != null && SpawnPointPicker.IsInside(XZ(_monster.LocalPosition), scene.RadiusM))
-                return; // same monster, same real-world spot, same health
+            {
+                // Same monster, same health, same real-world spot, unless a building of the new
+                // scene covers that spot (then the brain moves it out) or it was on the move (then
+                // it heads for a spot of the new scene).
+                _brain.SceneChanged(ViewerOnMap(mapRoot));
+                ApplyPose(_monster);
+                return;
+            }
 
             SpawnFirst(mapRoot);
         }
@@ -176,27 +237,25 @@ namespace ArMap.Game
 
         // ---- Spawning ------------------------------------------------------------------------
 
-        // The first monster of a map stands on the fixed offset when that is inside the shown area,
-        // as in M1; later ones (after a kill) get a picked point.
-        void SpawnFirst(Transform mapRoot)
-        {
-            float radius = _scene != null ? _scene.RadiusM : placement.RadiusMetres;
-            Vector2 point = SpawnPointPicker.IsInside(groundOffsetXZ, radius)
-                ? groundOffsetXZ
-                : SpawnPointPicker.Pick(_scene != null ? _scene.Layers : null, radius, null, 0f, heightMetres * 0.3f, _random);
-            Spawn(mapRoot, point);
-        }
+        // Every monster hides behind a building when the scene lists buildings. Without them the
+        // first monster of a map stands on the fixed offset when that is inside the shown area, as
+        // in M1, and later ones (after a kill) get a free ground point, as in M2.
+        void SpawnFirst(Transform mapRoot) => Spawn(mapRoot, null, 0f, groundOffsetXZ);
 
-        void Spawn(Transform mapRoot, Vector2 point)
+        void Spawn(Transform mapRoot, Vector2? avoid, float minSeparation, Vector2? preferredWithoutBuildings)
         {
             Despawn();
             if (mapRoot == null) return;
+            _brain.SetBody(heightMetres, MonsterController.BoundRadiusFor(heightMetres));
+            Vector2 point = _brain.Begin(ViewerOnMap(mapRoot), avoid, minSeparation, preferredWithoutBuildings);
             var go = new GameObject("Monster");
             go.transform.SetParent(mapRoot, false);
             _monster = go.AddComponent<MonsterController>();
             _monster.Initialize(new Vector3(point.x, 0f, point.y), heightMetres, bodyMaterial, eyeMaterial,
                 idleBob, Mathf.Max(1, hitsToKill), revealMaterial);
             _monster.Died += OnMonsterDied;
+            _wasRevealed = false;
+            ApplyPose(_monster);
             _lastPoint = point;
             _spawnFrame = Time.frameCount;
         }
@@ -249,6 +308,11 @@ namespace ArMap.Game
 
             monster.ApplyDamage(1f);
             Debug.Log($"[ArMap] monster hit, health {monster.Health:0.#}/{monster.MaxHealth:0.#}");
+            if (monster.IsAlive && _brain != null)
+            {
+                _brain.NotifyHit(ViewerOnMap(mapRoot));
+                Debug.Log(_brain.Move == MoveKind.Walk ? "[ArMap] monster flees along the road" : "[ArMap] monster burrows away");
+            }
         }
 
         void OnMonsterDied(IMonster monster)

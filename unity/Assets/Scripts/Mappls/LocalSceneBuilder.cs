@@ -1,4 +1,6 @@
 // Crops decoded tiles to a radius and merges them into one LayerMesh per layer+material.
+// Also gives one BuildingInfo per building that keeps geometry inside the radius, and the ground
+// area of every road the tiles draw (both need tiles parsed with features).
 // Mirrors main() in tools/scene_tile_to_glb.py, extended to several tiles.
 // Pure .NET, no UnityEngine, no LINQ. One instance per LoadAsync; not thread-safe.
 using System;
@@ -17,22 +19,44 @@ namespace ArMap.Mappls
             public int IndexCount;
         }
 
+        sealed class BuildingAccumulator
+        {
+            public string Id;
+            // Centre-relative metres in the TILE frame (z south), of the triangles that survived the crop.
+            public double MinX = double.MaxValue, MaxX = double.MinValue, MinZ = double.MaxValue, MaxZ = double.MinValue;
+            public double H = double.NaN; // header h; NaN when the tile gives none
+            public double TopY = double.MinValue;
+        }
+
         readonly double _radiusSq;
         readonly float _radiusM;
         readonly List<Accumulator> _order = new List<Accumulator>();
         readonly Dictionary<string, Accumulator> _byKey = new Dictionary<string, Accumulator>();
         float _maxHeight;
+        readonly List<BuildingAccumulator> _buildings = new List<BuildingAccumulator>();
+        readonly Dictionary<string, BuildingAccumulator> _buildingById = new Dictionary<string, BuildingAccumulator>();
+        Dictionary<string, double> _roadAreas;
 
         // Scratch buffers reused across batches and tiles.
         double[] _xyz;
         int[] _indices;
         int[] _remap;
+        byte[] _kept; // per triangle of the current building batch: 1 = survived the crop
 
         public LocalSceneBuilder(float radiusM)
         {
             _radiusM = radiusM;
             _radiusSq = (double)radiusM * radiusM;
         }
+
+        /// <summary>Set before AddTile to also sum, per Mappls ID, the ground area of every feature of
+        /// the `road` layer (whole tiles, not cropped). The road builder uses it to keep only roads
+        /// that are drawn and to measure their width.</summary>
+        public bool CollectRoadAreas;
+
+        /// <summary>Square metres by road Mappls ID; null when CollectRoadAreas was off or no tile
+        /// carried per-feature data for its roads.</summary>
+        public IReadOnlyDictionary<string, double> RoadAreas { get { return _roadAreas; } }
 
         /// <summary>Adds every triangle of <paramref name="tile"/> whose centroid lies within the radius
         /// of the centre. <paramref name="centreX"/>/<paramref name="centreZ"/> are the centre in THIS
@@ -63,6 +87,19 @@ namespace ArMap.Mappls
                     yShift = min;
                 }
 
+                SceneFeature[] features = batch.Features;
+                if (CollectRoadAreas && features != null && batch.Layer == "road") AddRoadAreas(features, xyz, indices, indexCount);
+
+                // Buildings: remember which triangles survive, to box each feature afterwards.
+                byte[] kept = null;
+                if (features != null && (batch.Layer == "building" || batch.Layer == "roof"))
+                {
+                    int triangleCount = indexCount / 3;
+                    if (_kept == null || _kept.Length < triangleCount) _kept = new byte[Math.Max(triangleCount, 8192)];
+                    else Array.Clear(_kept, 0, triangleCount);
+                    kept = _kept;
+                }
+
                 Accumulator acc = null;
                 bool remapReady = false;
                 for (int i = 0; i < indexCount; i += 3)
@@ -71,6 +108,7 @@ namespace ArMap.Mappls
                     double dx = (xyz[a] + xyz[c] + xyz[e]) / 3.0 - centreX;
                     double dz = (xyz[a + 2] + xyz[c + 2] + xyz[e + 2]) / 3.0 - centreZ;
                     if (dx * dx + dz * dz > _radiusSq) continue;
+                    if (kept != null) kept[i / 3] = 1;
 
                     if (!remapReady)
                     {
@@ -100,13 +138,73 @@ namespace ArMap.Mappls
                         acc.Indices[acc.IndexCount++] = target;
                     }
                 }
+
+                if (kept != null && acc != null) AddBuildings(features, kept, xyz, indices, indexCount, centreX, centreZ, yShift);
+            }
+        }
+
+        /// <summary>One box per feature of a building or roof batch that kept at least one triangle:
+        /// the x/z bounds of the kept triangles only, so the box lies on drawn geometry. The same
+        /// Mappls ID in another batch (walls and roof) or another tile extends the same box.</summary>
+        void AddBuildings(SceneFeature[] features, byte[] kept, double[] xyz, int[] indices, int indexCount,
+            double centreX, double centreZ, double yShift)
+        {
+            for (int f = 0; f < features.Length; f++)
+            {
+                SceneFeature feature = features[f];
+                if (feature.In <= 0 || feature.I0 < 0 || (long)feature.I0 + feature.In > indexCount) continue; // not a range of this batch
+                int firstTriangle = feature.I0 / 3, lastTriangle = (feature.I0 + feature.In - 1) / 3;
+                BuildingAccumulator box = null;
+                for (int t = firstTriangle; t <= lastTriangle; t++)
+                {
+                    if (kept[t] == 0) continue;
+                    if (box == null)
+                    {
+                        if (feature.Mid == null || !_buildingById.TryGetValue(feature.Mid, out box))
+                        {
+                            box = new BuildingAccumulator { Id = feature.Mid };
+                            _buildings.Add(box);
+                            if (feature.Mid != null) _buildingById.Add(feature.Mid, box);
+                        }
+                        if (!double.IsNaN(feature.H) && !(box.H >= feature.H)) box.H = feature.H;
+                    }
+                    for (int k = 0; k < 3; k++)
+                    {
+                        int o = indices[t * 3 + k] * 3;
+                        double x = xyz[o] - centreX, y = xyz[o + 1] - yShift, z = xyz[o + 2] - centreZ;
+                        if (x < box.MinX) box.MinX = x;
+                        if (x > box.MaxX) box.MaxX = x;
+                        if (z < box.MinZ) box.MinZ = z;
+                        if (z > box.MaxZ) box.MaxZ = z;
+                        if (y > box.TopY) box.TopY = y;
+                    }
+                }
+            }
+        }
+
+        void AddRoadAreas(SceneFeature[] features, double[] xyz, int[] indices, int indexCount)
+        {
+            if (_roadAreas == null) _roadAreas = new Dictionary<string, double>();
+            for (int f = 0; f < features.Length; f++)
+            {
+                SceneFeature feature = features[f];
+                if (feature.Mid == null || feature.In <= 0 || feature.I0 < 0 || (long)feature.I0 + feature.In > indexCount) continue;
+                double area = 0;
+                for (int i = feature.I0 - feature.I0 % 3, end = feature.I0 + feature.In; i + 2 < end; i += 3)
+                {
+                    int a = indices[i] * 3, c = indices[i + 1] * 3, e = indices[i + 2] * 3;
+                    area += 0.5 * Math.Abs((xyz[c] - xyz[a]) * (xyz[e + 2] - xyz[a + 2]) - (xyz[e] - xyz[a]) * (xyz[c + 2] - xyz[a + 2]));
+                }
+                _roadAreas.TryGetValue(feature.Mid, out double sum);
+                _roadAreas[feature.Mid] = sum + area;
             }
         }
 
         /// <summary>True when nothing fell inside the radius.</summary>
         public bool IsEmpty { get { return _order.Count == 0; } }
 
-        public LocalScene Build(GeoPoint centre)
+        /// <param name="roads">Road centre-lines already in the local frame, or null for none.</param>
+        public LocalScene Build(GeoPoint centre, IReadOnlyList<RoadPath> roads = null)
         {
             var layers = new List<LayerMesh>(_order.Count);
             for (int i = 0; i < _order.Count; i++)
@@ -122,7 +220,29 @@ namespace ArMap.Mappls
                 TileFrameToLocalFrame(acc.Positions, acc.PositionCount, acc.Indices, acc.IndexCount, mesh.Positions, mesh.Indices);
                 layers.Add(mesh);
             }
-            return new LocalScene { Centre = centre, RadiusM = _radiusM, Layers = layers, MaxHeightM = _maxHeight };
+            var scene = new LocalScene { Centre = centre, RadiusM = _radiusM, Layers = layers, MaxHeightM = _maxHeight };
+            if (_buildings.Count > 0)
+            {
+                var buildings = new BuildingInfo[_buildings.Count];
+                for (int i = 0; i < buildings.Length; i++)
+                {
+                    BuildingAccumulator box = _buildings[i];
+                    // Tile frame to local frame, the same conversion as TileFrameToLocalFrame: z is
+                    // negated, so the box's southern edge (largest tile z) becomes its MinZ.
+                    buildings[i] = new BuildingInfo
+                    {
+                        Id = box.Id,
+                        MinX = (float)box.MinX,
+                        MaxX = (float)box.MaxX,
+                        MinZ = (float)-box.MaxZ,
+                        MaxZ = (float)-box.MinZ,
+                        HeightM = (float)(double.IsNaN(box.H) ? box.TopY : box.H),
+                    };
+                }
+                scene.Buildings = buildings;
+            }
+            if (roads != null) scene.Roads = roads;
+            return scene;
         }
 
         /// <summary>THE one place where the tile frame becomes the local frame of Contracts.cs.

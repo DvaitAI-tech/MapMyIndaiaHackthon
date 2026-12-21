@@ -1,4 +1,4 @@
-hey"""Reference decoder: Mappls World scene tile (MST1) -> GLB crop around a point.
+"""Reference decoder: Mappls World scene tile (MST1) -> GLB crop around a point.
 
 This is the desktop proof that the tile can be decoded. The Unity C# decoder
 must reproduce the same maths; use this script to produce ground truth.

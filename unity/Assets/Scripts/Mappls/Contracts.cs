@@ -48,6 +48,41 @@ namespace ArMap.Mappls
         public IReadOnlyList<LayerMesh> Layers;
         /// <summary>Tallest point in metres above ground, for framing and label height.</summary>
         public float MaxHeightM;
+        /// <summary>One entry per building that has geometry inside the radius. Never null; empty
+        /// when the tile carries no per-building data. Same local frame as Layers.</summary>
+        public IReadOnlyList<BuildingInfo> Buildings = System.Array.Empty<BuildingInfo>();
+        /// <summary>Road centre-lines clipped to the radius. Never null; EMPTY when the data layer
+        /// cannot provide them, so every consumer must work without roads.</summary>
+        public IReadOnlyList<RoadPath> Roads = System.Array.Empty<RoadPath>();
+    }
+
+    /// <summary>One building, as a ground-plane box in the local frame. The box is the bounds of
+    /// the building's geometry that survived the crop to the radius, so it always lies on drawn
+    /// geometry. It is axis-aligned: a rotated or L-shaped building is smaller than its box.</summary>
+    public sealed class BuildingInfo
+    {
+        /// <summary>Mappls feature id (mid), or null when the tile gives none.</summary>
+        public string Id;
+        /// <summary>Local metres: x east, z north.</summary>
+        public float MinX, MinZ, MaxX, MaxZ;
+        /// <summary>Top of the building in metres above ground.</summary>
+        public float HeightM;
+
+        public float CentreX => (MinX + MaxX) * 0.5f;
+        public float CentreZ => (MinZ + MaxZ) * 0.5f;
+    }
+
+    /// <summary>One road centre-line on the ground (y = 0), in the local frame.</summary>
+    public sealed class RoadPath
+    {
+        /// <summary>x,z pairs in local metres, in travel order. Length = 2 * point count, at least
+        /// 2 points. Consecutive points are at most about 10 m apart. Paths that meet share an
+        /// end point to within 0.5 m, so a walker can change path there.</summary>
+        public float[] Points;
+        /// <summary>Road width in metres, or 0 when unknown.</summary>
+        public float WidthM;
+
+        public int PointCount => Points == null ? 0 : Points.Length / 2;
     }
 
     /// <summary>The AR side depends on this and nothing else from the data layer.</summary>

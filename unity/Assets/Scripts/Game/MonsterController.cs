@@ -22,6 +22,9 @@
 // appears where something hides the monster. The children are built on the first reveal, follow
 // every animation because they hang under the parts, and die with the monster's GameObject. The
 // body materials write stencil 1 so the silhouette never tints the visible creature.
+//
+// M4: MoveTo / SetEmerged. The monster does not decide where it goes: MonsterBrain (or later a
+// server) does, and the controller copies the result here every frame.
 using System;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -69,10 +72,16 @@ namespace ArMap.Game
         // One silhouette renderer per part, built on the first reveal; null until then.
         MeshRenderer[] _revealRenderers;
         bool _revealed;
+        float _emerged = 1f;
 
         public Vector3 LocalPosition => transform.localPosition;
-        public float HeightMetres => _height * BoundHeight;
+        public float HeightMetres => _height * BoundHeight * _emerged;
         public float RadiusMetres => _height * BoundRadius;
+        public float Emerged => _emerged;
+
+        /// <summary>Radius of the target bound of a monster this tall (for placing it clear of walls
+        /// before it exists).</summary>
+        public static float BoundRadiusFor(float heightMetres) => Mathf.Max(0f, heightMetres) * BoundRadius;
         public float Health => _health.Current;
         public float MaxHealth => _health.Max;
         public bool IsAlive => _health.IsAlive;
@@ -97,6 +106,24 @@ namespace ArMap.Game
                 Damaged?.Invoke(this);
                 Died?.Invoke(this);
             }
+        }
+
+        // M4. Position and heading are on the root, so the "Visual" animations (bob, squash, death)
+        // and the silhouette children simply come along.
+        public void MoveTo(Vector3 localPosition, float headingDegrees)
+        {
+            transform.localPosition = localPosition;
+            transform.localRotation = Quaternion.Euler(0f, headingDegrees, 0f);
+        }
+
+        // Burrowing shrinks the whole creature into its ground point: nothing is drawn below the
+        // floor (there is no floor mesh to hide it), and it costs one scale write.
+        public void SetEmerged(float fraction)
+        {
+            fraction = Mathf.Clamp01(fraction);
+            if (fraction == _emerged) return;
+            _emerged = fraction;
+            transform.localScale = new Vector3(fraction, fraction, fraction);
         }
 
         public void SetRevealed(bool revealed)

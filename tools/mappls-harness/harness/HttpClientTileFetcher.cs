@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 
 namespace ArMap.Mappls.Harness
 {
-    public sealed class HttpClientTileFetcher : ITileFetcher, IDisposable
+    public sealed class HttpClientTileFetcher : ITileFetcher, IBaseTileFetcher, IDisposable
     {
         readonly HttpClient _http;
         readonly string _key;
@@ -30,19 +30,33 @@ namespace ArMap.Mappls.Harness
             };
         }
 
-        public async Task<TileFetchResult> GetSceneTileAsync(int x, int y, CancellationToken ct)
+        /// <summary>Set to make every road tile request fail, to show that the scene still loads.</summary>
+        public bool FailRoads;
+
+        public Task<TileFetchResult> GetSceneTileAsync(int x, int y, CancellationToken ct)
+        {
+            return Get(MapplsHttp.SceneTileUrl(x, y), "scene 14/" + x + "/" + y, "14_" + x + "_" + y + ".mst", ct);
+        }
+
+        public Task<TileFetchResult> GetBaseTileAsync(int zoom, int x, int y, CancellationToken ct)
+        {
+            if (FailRoads) throw new MapplsException("road tiles switched off for this run (--fail-roads)");
+            return Get(MapplsHttp.BaseTileUrl(zoom, x, y), "base " + zoom + "/" + x + "/" + y, zoom + "_" + x + "_" + y + ".mvt", ct);
+        }
+
+        async Task<TileFetchResult> Get(string url, string what, string dumpName, CancellationToken ct)
         {
             if (ReuseDump && DumpDir != null)
             {
-                string file = Path.Combine(DumpDir, "14_" + x + "_" + y + ".mst");
+                string file = Path.Combine(DumpDir, dumpName);
                 if (File.Exists(file))
                 {
-                    Console.WriteLine("  scene 14/" + x + "/" + y + " read from this session's dump (no request)");
+                    Console.WriteLine("  " + what + " read from this session's dump (no request)");
                     return new TileFetchResult(File.ReadAllBytes(file), 3600);
                 }
             }
             Interlocked.Increment(ref LiveRequests);
-            using (var request = new HttpRequestMessage(HttpMethod.Get, MapplsHttp.SceneTileUrl(x, y)))
+            using (var request = new HttpRequestMessage(HttpMethod.Get, url))
             {
                 request.Headers.TryAddWithoutValidation(MapplsHttp.KeyHeader, _key);
                 if (!string.IsNullOrEmpty(_bundleId)) request.Headers.TryAddWithoutValidation(MapplsHttp.BundleIdHeader, _bundleId);
@@ -59,11 +73,11 @@ namespace ArMap.Mappls.Harness
                 {
                     string cacheControl = response.Headers.CacheControl != null ? response.Headers.CacheControl.ToString() : null;
                     double maxAge = MapplsHttp.ParseMaxAge(cacheControl);
-                    Console.WriteLine("  GET scene 14/" + x + "/" + y + " -> HTTP " + (int)response.StatusCode + ", Cache-Control: " + cacheControl);
+                    Console.WriteLine("  GET " + what + " -> HTTP " + (int)response.StatusCode + ", Cache-Control: " + cacheControl);
                     if (response.StatusCode == HttpStatusCode.NoContent) return new TileFetchResult(null, maxAge);
                     if (!response.IsSuccessStatusCode) throw MapplsHttp.StatusError((int)response.StatusCode);
                     byte[] body = MapplsHttp.GunzipIfNeeded(await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false));
-                    if (DumpDir != null) File.WriteAllBytes(Path.Combine(DumpDir, "14_" + x + "_" + y + ".mst"), body);
+                    if (DumpDir != null) File.WriteAllBytes(Path.Combine(DumpDir, dumpName), body);
                     return new TileFetchResult(body, maxAge);
                 }
             }

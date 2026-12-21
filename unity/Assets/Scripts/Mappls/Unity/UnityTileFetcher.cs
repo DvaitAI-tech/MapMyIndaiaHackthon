@@ -7,7 +7,7 @@ using UnityEngine.Networking;
 
 namespace ArMap.Mappls
 {
-    public sealed class UnityTileFetcher : ITileFetcher
+    public sealed class UnityTileFetcher : ITileFetcher, IBaseTileFetcher
     {
         readonly string _key;
         readonly string _bundleId;
@@ -26,16 +26,28 @@ namespace ArMap.Mappls
 
         public Task<TileFetchResult> GetSceneTileAsync(int x, int y, CancellationToken ct)
         {
+            return Get(MapplsHttp.SceneTileUrl(x, y), ct);
+        }
+
+        /// <summary>Road centre-lines: one tile of the base vector tileset. Same key and bundle id
+        /// headers, same Cache-Control handling as scene tiles.</summary>
+        public Task<TileFetchResult> GetBaseTileAsync(int zoom, int x, int y, CancellationToken ct)
+        {
+            return Get(MapplsHttp.BaseTileUrl(zoom, x, y), ct);
+        }
+
+        Task<TileFetchResult> Get(string url, CancellationToken ct)
+        {
             var completion = new TaskCompletionSource<TileFetchResult>(TaskCreationOptions.RunContinuationsAsynchronously);
             if (Thread.CurrentThread.ManagedThreadId == _mainThreadId || _mainContext == null)
-                Send(x, y, ct, completion);
+                Send(url, ct, completion);
             else
-                _mainContext.Post(_ => Send(x, y, ct, completion), null);
+                _mainContext.Post(_ => Send(url, ct, completion), null);
             return completion.Task;
         }
 
         // Main thread only.
-        void Send(int x, int y, CancellationToken ct, TaskCompletionSource<TileFetchResult> completion)
+        void Send(string url, CancellationToken ct, TaskCompletionSource<TileFetchResult> completion)
         {
             if (ct.IsCancellationRequested) { completion.TrySetCanceled(ct); return; }
 
@@ -44,7 +56,7 @@ namespace ArMap.Mappls
             {
                 // The key goes in a header, never in the URL. Accept-Encoding is left to the platform,
                 // which asks for gzip and undoes it; GunzipIfNeeded in the cache covers one that does not.
-                request = UnityWebRequest.Get(MapplsHttp.SceneTileUrl(x, y));
+                request = UnityWebRequest.Get(url);
                 request.timeout = MapplsHttp.TimeoutSeconds;
                 request.SetRequestHeader(MapplsHttp.KeyHeader, _key);
                 if (!string.IsNullOrEmpty(_bundleId)) request.SetRequestHeader(MapplsHttp.BundleIdHeader, _bundleId);

@@ -31,6 +31,14 @@ namespace ArMap.Mappls
         Task<TileFetchResult> GetSceneTileAsync(int x, int y, CancellationToken ct);
     }
 
+    /// <summary>Fetches one tile of the `base` VECTOR tileset (road centre-lines). Optional: a
+    /// transport that also implements this gives the scene its Roads; one that does not gives a
+    /// scene with empty Roads. Same result and error rules as ITileFetcher.</summary>
+    public interface IBaseTileFetcher
+    {
+        Task<TileFetchResult> GetBaseTileAsync(int zoom, int x, int y, CancellationToken ct);
+    }
+
     public static class MapplsHttp
     {
         public const string BaseUrl = "https://api.mappls.world";
@@ -45,6 +53,15 @@ namespace ArMap.Mappls
             return BaseUrl + "/v1/tiles/scene/" + TileMath.SceneZoom + "/" +
                    x.ToString(CultureInfo.InvariantCulture) + "/" + y.ToString(CultureInfo.InvariantCulture) +
                    ".mst?look=" + TileMath.SceneZoom;
+        }
+
+        /// <summary>One tile of the documented `base` vector tileset (Mapbox Vector Tile, gzip).
+        /// No key in the URL. Asked without the dataset version parameter of the TileJSON, the
+        /// live API marks it cacheable for 60 s only; the cache honours whatever it says.</summary>
+        public static string BaseTileUrl(int zoom, int x, int y)
+        {
+            return BaseUrl + "/v1/tiles/base/" + zoom.ToString(CultureInfo.InvariantCulture) + "/" +
+                   x.ToString(CultureInfo.InvariantCulture) + "/" + y.ToString(CultureInfo.InvariantCulture) + ".mvt";
         }
 
         /// <summary>Seconds a response may be kept according to its Cache-Control header.

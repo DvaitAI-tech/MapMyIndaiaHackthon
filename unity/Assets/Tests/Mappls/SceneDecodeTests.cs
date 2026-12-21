@@ -22,6 +22,8 @@ namespace ArMap.Mappls.Tests
             public double[] Xyz;       // tile-frame metres
             public int[] Indices;
             public int? VertexCountOverride;
+            /// <summary>The JSON array of the batch's features; null = one feature "X" over all indices.</summary>
+            public string FeaturesJson;
         }
 
         const double ScaleXZ = 0.1, ScaleY = 0.05;
@@ -62,7 +64,8 @@ namespace ArMap.Mappls.Tests
                     .Append(",\"attributes\":{\"position\":{\"o\":").Append(positionOffset)
                     .Append(",\"t\":\"i16\",\"n\":3,\"scale\":[0.1,0.05,0.1],\"offset\":[0,0,0]},\"normal\":{\"o\":0,\"t\":\"i8\",\"n\":2}}")
                     .Append(",\"indices\":{\"o\":").Append(indexOffset).Append(",\"t\":\"u16\",\"delta\":true}")
-                    .Append(",\"features\":[{\"mid\":\"X\",\"h\":1.5,\"i0\":0,\"in\":").Append(batch.Indices.Length).Append("}],\"texture\":null}");
+                    .Append(",\"features\":").Append(batch.FeaturesJson ?? "[{\"mid\":\"X\",\"h\":1.5,\"i0\":0,\"in\":" + batch.Indices.Length + "}]")
+                    .Append(",\"texture\":null}");
             }
             json.Append("],\"instances\":[{\"model\":\"tree\"}],\"labels\":[]}");
             byte[] header = Encoding.UTF8.GetBytes(json.ToString());

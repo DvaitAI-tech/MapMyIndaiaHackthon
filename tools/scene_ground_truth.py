@@ -1,5 +1,7 @@
 """Ground truth for the C# scene decoder: per layer+material triangle and vertex counts of a
-crop, including neighbour tiles, plus a building-height check.
+crop, including neighbour tiles, plus a building-height check and the per-building boxes
+(LocalScene.Buildings: one per `mid` of the building and roof batches that keeps a triangle
+after the crop, bounds of the kept triangles in the local frame with z north, height = `h`).
 
 Built on the verified functions of scene_tile_to_glb.py (parse, batch_mesh, tile_fraction);
 only the multi-tile loop is new. Output has the same shape as the C# harness
@@ -67,6 +69,7 @@ def main():
     print("tiles:", " ".join(f"{x}/{y}" for x, y in tiles))
 
     tri_count, vert_count, max_h = {}, {}, 0.0
+    boxes = {}  # mid -> [min x, max x, min z north, max z north, h]
     for x, y in tiles:
         h, b = (header, blob) if (x, y) == (tx, ty) else load_tile(tile_dir, x, y)
         e = h["extentM"]
@@ -86,11 +89,25 @@ def main():
             tri_count[key] = tri_count.get(key, 0) + int(keep.sum())
             vert_count[key] = vert_count.get(key, 0) + len(used)
             max_h = max(max_h, float(pos[used][:, 1].max()))
+            if batch["layer"] in ("building", "roof"):
+                for f in batch.get("features", []):
+                    t = tri[f["i0"] // 3:(f["i0"] + f["in"]) // 3][keep[f["i0"] // 3:(f["i0"] + f["in"]) // 3]]
+                    if len(t) == 0:
+                        continue
+                    v = np.float32(pos[np.unique(t)] - [cx, 0, cz])
+                    lo, hi = v.min(axis=0), v.max(axis=0)
+                    box = boxes.setdefault(f["mid"], [np.inf, -np.inf, np.inf, -np.inf, f["h"]])
+                    # local frame: z north = -(tile z)
+                    box[:4] = min(box[0], lo[0]), max(box[1], hi[0]), min(box[2], -hi[2]), max(box[3], -lo[2])
+                    box[4] = max(box[4], f["h"])
 
     for line in sorted(f"{k[0]:<9} {k[1]:<24} {tri_count[k]:>6} triangles {vert_count[k]:>6} vertices" for k in tri_count):
         print(line)
     print(f"TOTAL {sum(vert_count.values())} vertices, {sum(tri_count.values())} triangles, {len(tri_count)} layer meshes")
     print(f"MaxHeightM {np.float32(max_h):.2f}")
+    b = np.array(list(boxes.values()), dtype=np.float64).reshape(-1, 5)
+    print(f"BUILDINGS {len(b)}, sum of x bounds {b[:, :2].sum():.1f}, sum of z bounds {b[:, 2:4].sum():.1f}, "
+          f"sum of heights {np.float32(b[:, 4]).astype(np.float64).sum():.1f}, tallest {b[:, 4].max() if len(b) else 0:.2f}")
 
     # Building heights in the centre tile: top y of each feature's index range against header h.
     checked = equal = 0
