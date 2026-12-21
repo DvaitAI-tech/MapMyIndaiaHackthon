@@ -59,7 +59,7 @@ namespace ArMap.App.Editor
             UnityEventTools.AddPersistentListener(ui.ZoomIn.onClick, controller.ZoomIn);
             ui.Controls.Configure(controller, ui.Info, ui.AreaSmaller, ui.AreaLarger, ui.ZoomOut, ui.ZoomIn);
 
-            CreateGame(controller);
+            CreateGame(controller, input, camera, ui.Status);
 
             EditorSceneManager.MarkSceneDirty(scene);
             if (!EditorSceneManager.SaveScene(scene, ScenePath))
@@ -148,8 +148,9 @@ namespace ArMap.App.Editor
         }
 
         // The game layer (assembly ArMap.Game). Lives in the scene so it persists across rebuilds,
-        // and is wired to the placement controller through its public events only.
-        static void CreateGame(MapPlacementController controller)
+        // and is wired to the placement controller through its public events only. It shares the
+        // App's select input (taps), the AR camera (tap -> ray) and the status line (win message).
+        static void CreateGame(MapPlacementController controller, MonoBehaviour selectInput, Camera camera, StatusView status)
         {
             Material body = LoadOrCreateMaterial("Monster_body", LocalSceneRenderer.ShaderName);
             body.SetColor("_Color", new Color(0.30f, 0.82f, 0.28f));   // bright "Godzilla-toy" green
@@ -167,7 +168,7 @@ namespace ArMap.App.Editor
 
             var go = new GameObject("Game");
             var game = go.AddComponent<MonsterGameController>();
-            game.Configure(controller, body, eye);
+            game.Configure(controller, body, eye, selectInput, camera, status);
         }
 
         static LocalSceneRenderer CreateMapRoot()

@@ -1,7 +1,8 @@
 // The game layer's view of a monster. Kept thin on purpose: a later milestone swaps a local
 // monster for a networked one, so nothing outside the monster should reach for a concrete class.
-// M1 only needs "where is it" and "does it exist"; health/alive are here so M2+ abilities have a
-// target contract without reshaping this interface.
+// Everything a caller needs to find it (position + target bound), hurt it (ApplyDamage) and react
+// to it (Damaged / Died) is here; how it looks and animates is the implementation's business.
+using System;
 using UnityEngine;
 
 namespace ArMap.Game
@@ -12,17 +13,37 @@ namespace ArMap.Game
         /// origin = miniature centre). Feet are at local y = 0.</summary>
         Vector3 LocalPosition { get; }
 
-        /// <summary>Current health. M1 keeps it at <see cref="MaxHealth"/>.</summary>
+        /// <summary>Target bound for aiming, in map-root local metres: an upright capsule standing on
+        /// <see cref="LocalPosition"/>, this tall.</summary>
+        float HeightMetres { get; }
+
+        /// <summary>Radius of the target capsule, in map-root local metres.</summary>
+        float RadiusMetres { get; }
+
+        /// <summary>Current health, between 0 and <see cref="MaxHealth"/>.</summary>
         float Health { get; }
 
         /// <summary>Full health.</summary>
         float MaxHealth { get; }
 
-        /// <summary>False once health reaches zero (M2+); always true in M1.</summary>
+        /// <summary>False once health reaches zero.</summary>
         bool IsAlive { get; }
 
         /// <summary>The monster's root transform (a child of the map root), for distance and aim
-        /// queries. The map root's scale/rotation apply to it automatically.</summary>
+        /// queries. The map root's scale/rotation apply to it automatically. Do not hold on to it
+        /// after <see cref="Died"/>: a dead monster removes itself.</summary>
         Transform Transform { get; }
+
+        /// <summary>Takes health away. Amounts that are zero, negative or NaN are ignored, and so is
+        /// any damage to a dead monster. Raises <see cref="Damaged"/>, then <see cref="Died"/> if
+        /// this was the killing hit.</summary>
+        void ApplyDamage(float amount);
+
+        /// <summary>Raised after every hit that took health away, the killing one included.</summary>
+        event Action<IMonster> Damaged;
+
+        /// <summary>Raised once, when health reaches zero. The monster plays its own death effect
+        /// and then removes itself.</summary>
+        event Action<IMonster> Died;
     }
 }

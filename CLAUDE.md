@@ -26,6 +26,16 @@ Order changed by the user 2026-12-10: info on the model first, then hide the mod
 5. Live walking path in AR (Mappls walking routes and road snapping).
 6. Snapdragon Spaces port.
 
+## Game track: monster hunt (branch `game-monster-hunt`, started 2026-12-21)
+
+Single-player first, tabletop scale: a monster hides among the miniature's buildings, the player moves the phone to find it and taps to kill it. Multiplayer comes later (needs shared anchors and a server). Code is in `unity/Assets/Scripts/Game/` (assembly `ArMap.Game`; `ArMap.App` does not depend on it). The monster sits behind `IMonster` so a networked one can replace it.
+
+- M1 static occluded monster: **seen working on the phone by the user 2026-12-21.**
+- M2 tap-to-kill (3 hits, CPU ray test against the scene triangles, respawn, kill counter): code and 104 EditMode tests done, **not yet tested on the phone.**
+- M3 Reveal ability. M4 monster hides behind chosen buildings and walks roads (needs per-building and road data added to `Contracts.cs`). M5 polish.
+
+Remote: `origin` = `git@dvaitai:DvaitAI-tech/MapMyIndaiaHackthon.git` (SSH alias `dvaitai`; the user has several GitHub accounts).
+
 ## Layout
 
 - `unity/` — the Unity project.
@@ -71,6 +81,10 @@ Undocumented by Mappls ("internal, may change without notice"). Verified on form
 - The file named `msk_…` in the repo root is the user's original; it is git-ignored and theirs to delete.
 
 ## Open items
+
+- Show the MAPPLS mark on the map view and make the legal notices (`GET /v1/legal/notices`) reachable from an About screen. The docs require the mark on the web SDK map ("must not be hidden or covered"); for a native app that renders the data itself the rule is not stated, and the developer terms (`about.mappls.world/legal/terms#developers`) have not been read yet.
+- Check that every request sends `X-Mappls-Bundle-Id`: the docs say requests without it will be rejected later.
+- API list: `https://developers.mappls.world/openapi.public.json`. Not yet used here: `POST /v1/routes` (profile `walk`), `POST /v1/snap`, `GET /v1/features/at`, `GET /v1/immersive/coverage`.
 
 - Ask the Mappls platform team whether decoding scene tiles is acceptable, and for the format spec.
 - Restrict the `mpk_` key to `com.zenithratech.armap` in the console.

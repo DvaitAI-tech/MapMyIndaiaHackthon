@@ -10,6 +10,13 @@
 //
 // Built from primitives for M1 (a bright "Godzilla-toy", readable, not horror). Parts share two
 // materials (body, eyes) to keep draw calls and allocations low on a mid-range phone.
+//
+// M2: it can be hurt and killed through IMonster.ApplyDamage. Feedback is its own business:
+//   hit   -> white flash fading back to the body colour, plus a quick squash;
+//   death -> a short pop, then it shrinks to nothing and destroys its own GameObject.
+// The flash uses one MaterialPropertyBlock on the part renderers, so the shared material assets are
+// never modified. All animation is on the "Visual" child: LocalPosition and the target bound stay put.
+using System;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -24,6 +31,17 @@ namespace ArMap.Game
         const float EyeY = 0.92f, EyeDiameter = 0.10f, EyeX = 0.08f;
         const float ArmHeight = 0.30f, ArmDiameter = 0.12f, ArmY = 0.58f, ArmX = 0.27f;
 
+        // Target bound (IMonster.RadiusMetres) as a fraction of the height: covers body and arms.
+        const float BoundRadius = 0.28f;
+        // The head top is at HeadY + HeadDiameter / 2 = 1.03 of the nominal height.
+        const float BoundHeight = 1.03f;
+
+        const float HitSeconds = 0.22f;
+        const float HitSquash = 0.22f;
+        const float DeathSeconds = 0.45f;
+        static readonly Color FlashColor = Color.white;
+        static readonly int ColorId = Shader.PropertyToID("_Color");
+
         float _height = 15f;
         float _bobAmplitude;
         float _bobSpeed = 1.8f;
@@ -31,21 +49,56 @@ namespace ArMap.Game
         Transform _visual;
         Material _ownedBody;
         Material _ownedEye;
+        MonsterHealth _health = new MonsterHealth(1f);
+        // Part renderers and their material colours, filled once in Initialize.
+        MeshRenderer[] _renderers = Array.Empty<MeshRenderer>();
+        Color[] _baseColors = Array.Empty<Color>();
+        int _partCount;
+        MaterialPropertyBlock _block;
+        float _hitStarted = -1f;     // Time.time of the last hit, negative when no hit effect runs
+        float _deathStarted = -1f;   // Time.time of death, negative while alive
 
         public Vector3 LocalPosition => transform.localPosition;
-        public float Health { get; private set; } = 100f;
-        public float MaxHealth { get; private set; } = 100f;
-        public bool IsAlive => Health > 0f;
+        public float HeightMetres => _height * BoundHeight;
+        public float RadiusMetres => _height * BoundRadius;
+        public float Health => _health.Current;
+        public float MaxHealth => _health.Max;
+        public bool IsAlive => _health.IsAlive;
         public Transform Transform => transform;
+
+        public event Action<IMonster> Damaged;
+        public event Action<IMonster> Died;
+
+        public void ApplyDamage(float amount)
+        {
+            if (!_health.ApplyDamage(amount)) return;
+            if (_health.IsAlive)
+            {
+                _hitStarted = Time.time;
+                Damaged?.Invoke(this);
+            }
+            else
+            {
+                _hitStarted = -1f;
+                _deathStarted = Time.time;
+                Damaged?.Invoke(this);
+                Died?.Invoke(this);
+            }
+        }
 
         /// <summary>Builds the creature under this transform and places it at the given local ground
         /// point. The caller parents this transform to the map root first. `bodyMaterial` and
         /// `eyeMaterial` must be opaque and depth-writing (occlusion depends on it); null falls back
         /// to a runtime ArMap/Flat material.</summary>
         public void Initialize(Vector3 localGroundPosition, float heightMetres, Material bodyMaterial,
-            Material eyeMaterial, bool idleBob)
+            Material eyeMaterial, bool idleBob, float maxHealth = 3f)
         {
             _height = Mathf.Max(0.01f, heightMetres);
+            _health = new MonsterHealth(maxHealth);
+            _renderers = new MeshRenderer[10];
+            _baseColors = new Color[10];
+            _partCount = 0;
+            _block = new MaterialPropertyBlock();
             transform.localPosition = localGroundPosition;
             transform.localRotation = Quaternion.identity;
 
@@ -84,16 +137,69 @@ namespace ArMap.Game
                 Vector3.one * (EyeDiameter * h), Quaternion.identity, eye);
 
             _bobAmplitude = idleBob ? 0.03f * h : 0f;
-            _bobPhase = Random.value * Mathf.PI * 2f;
+            _bobPhase = UnityEngine.Random.value * Mathf.PI * 2f;
         }
 
         void Update()
         {
-            if (_bobAmplitude <= 0f || _visual == null) return;
-            float y = Mathf.Sin(Time.time * _bobSpeed + _bobPhase) * _bobAmplitude;
-            Vector3 p = _visual.localPosition;
-            p.y = y;
-            _visual.localPosition = p;
+            if (_visual == null) return;
+            float now = Time.time;
+
+            if (_deathStarted >= 0f)
+            {
+                float k = (now - _deathStarted) / DeathSeconds;
+                if (k >= 1f)
+                {
+                    Destroy(gameObject);
+                    return;
+                }
+                // Pop to 1.25x in the first quarter, then shrink to nothing while spinning.
+                float scale = k < 0.25f ? Mathf.Lerp(1f, 1.25f, k / 0.25f) : Mathf.Lerp(1.25f, 0f, (k - 0.25f) / 0.75f);
+                _visual.localScale = new Vector3(scale, scale, scale);
+                _visual.localRotation = Quaternion.Euler(0f, k * 540f, 0f);
+                SetFlash(1f - k);
+                return;
+            }
+
+            if (_bobAmplitude > 0f)
+            {
+                Vector3 p = _visual.localPosition;
+                p.y = Mathf.Sin(now * _bobSpeed + _bobPhase) * _bobAmplitude;
+                _visual.localPosition = p;
+            }
+
+            if (_hitStarted >= 0f)
+            {
+                float k = (now - _hitStarted) / HitSeconds;
+                if (k >= 1f)
+                {
+                    _hitStarted = -1f;
+                    _visual.localScale = Vector3.one;
+                    ClearFlash();
+                }
+                else
+                {
+                    // Squash down and out, springing back; the feet stay on the ground.
+                    float squash = HitSquash * (1f - k);
+                    _visual.localScale = new Vector3(1f + squash, 1f - squash, 1f + squash);
+                    SetFlash(1f - k);
+                }
+            }
+        }
+
+        // amount 1 = full flash colour, 0 = the part's own colour.
+        void SetFlash(float amount)
+        {
+            for (int i = 0; i < _partCount; i++)
+            {
+                _block.SetColor(ColorId, Color.Lerp(_baseColors[i], FlashColor, amount));
+                _renderers[i].SetPropertyBlock(_block);
+            }
+        }
+
+        void ClearFlash()
+        {
+            for (int i = 0; i < _partCount; i++) _renderers[i].SetPropertyBlock(null);
         }
 
         void AddPart(string partName, PrimitiveType type, Vector3 localPos, Vector3 localScale,
@@ -117,6 +223,13 @@ namespace ArMap.Game
             renderer.lightProbeUsage = LightProbeUsage.Off;
             renderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
             renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
+
+            if (_partCount < _renderers.Length)
+            {
+                _renderers[_partCount] = renderer;
+                _baseColors[_partCount] = material != null && material.HasProperty(ColorId) ? material.GetColor(ColorId) : Color.white;
+                _partCount++;
+            }
         }
 
         // Only used when a material slot is left empty (tests, ad-hoc spawns). The built scene passes
